@@ -1217,6 +1217,19 @@ pub trait ParseConfigHost {
     fn fs(&self) -> Rc<dyn Fs>;
     fn get_current_directory(&self) -> String;
 
+    // PORT: Go's GC keeps a config's source alive for its diagnostics.
+    // The Wasm editor holds a parse cache reference for the program instead.
+    // None keeps the usual static file for hosts without such a cache.
+    #[cfg(all(target_family = "wasm", feature = "wasm-language-service"))]
+    fn lease_config_source_file(
+        &self,
+        _file_name: &str,
+        _path: &Path,
+        _text: &str,
+    ) -> Option<TsConfigSourceFile> {
+        None
+    }
+
     /// Whether a config can load the content mapper package in this directory. A host that does not
     /// answer leaves external code authorization to the runExternalCode option (Go
     /// `NewDefaultParseConfigHost`, tsoptions/tsconfigparsing.go:655).

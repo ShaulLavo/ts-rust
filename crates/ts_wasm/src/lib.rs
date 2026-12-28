@@ -4,8 +4,8 @@
 //!
 //! The host writes a request to the input buffer (`ts_input`), calls
 //! `ts_run`, and reads the reply at `ts_output` (`ts_output_len` bytes).
-//! One instance runs one request, because the port keeps one program per
-//! process (`core::set_prog`). The host makes a new instance for each.
+//! Each `ts_run` starts in a fresh instance. With the language-service
+//! feature, `ts_service` handles serial editor requests in its own instance.
 //!
 //! The request is NUL-separated UTF-8 fields: the current directory, the
 //! flags (a decimal number of `FLAG_*` bits), then the tsc arguments. tsc
@@ -33,7 +33,13 @@ use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override};
 use ts_goport::gostd::context;
 use ts_goport::scanner_util::go_string_from_utf8;
 
+#[cfg(all(target_family = "wasm", feature = "language-service"))]
+mod editor_config;
+#[cfg(all(target_family = "wasm", feature = "language-service"))]
+mod editor_host;
 pub mod host;
+#[cfg(all(target_family = "wasm", feature = "language-service"))]
+mod language_service;
 
 // The std of the shipped module needs this one: a list that drops gives its
 // pointer to it also when it is empty (scripts/wasm/std.patch).
@@ -139,6 +145,8 @@ mod exports {
     thread_local! {
         static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        #[cfg(feature = "language-service")]
+        static SERVICE: RefCell<Option<super::language_service::Service>> = const { RefCell::new(None) };
     }
 
     /// Makes the input buffer `len` bytes long and returns its address. The
@@ -169,14 +177,30 @@ mod exports {
         status
     }
 
-    /// The address of the reply of the last `ts_run`.
+    /// A reply is unsafe to read if the stack reached the reserved zero page.
+    #[cfg(feature = "language-service")]
+    #[allow(unsafe_code)]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ts_service() {
+        end_on_panic();
+        let reply = INPUT.with_borrow(|bytes| {
+            SERVICE.with_borrow_mut(|service| super::language_service::receive(service, bytes))
+        });
+        if !nil_is_zero() {
+            eprintln!("tsgo: the language service exhausted its stack");
+            std::process::exit(EXIT_UNPORTED);
+        }
+        OUTPUT.with(|output| *output.borrow_mut() = reply.into_bytes());
+    }
+
+    /// The address of the most recent reply.
     #[allow(unsafe_code)]
     #[unsafe(no_mangle)]
     pub extern "C" fn ts_output() -> *const u8 {
         OUTPUT.with(|output| output.borrow().as_ptr())
     }
 
-    /// The length of the reply of the last `ts_run`.
+    /// The length of the most recent reply.
     #[allow(unsafe_code)]
     #[unsafe(no_mangle)]
     pub extern "C" fn ts_output_len() -> usize {

@@ -79,9 +79,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // ── Which files are freeable ──────────────────────────────────────────
 
-/// False on wasm: all files are static there. It runs one command, and it
-/// cannot be a language server or watch the files.
-pub(super) const CAN_FREE_FILES: bool = !cfg!(target_family = "wasm");
+/// A compiler-only Wasm instance runs once. The editor retains its instance
+/// across changes and releases old versions when their last lease ends.
+pub(super) const CAN_FREE_FILES: bool =
+    !cfg!(target_family = "wasm") || cfg!(feature = "wasm-language-service");
 
 /// Marks this process as a language server or API process, where
 /// `free_file_versions` is on by default. `project::new_session` and `api::new_standalone_session` call it.

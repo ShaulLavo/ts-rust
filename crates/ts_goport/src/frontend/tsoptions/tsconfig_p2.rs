@@ -143,14 +143,19 @@ fn parse_own_config_of_json(
 }
 
 // Go: tsoptions/tsconfigparsing.go:918 readJsonConfigFile
-// PORT: the file is static: diagnostics keep its nodes.
+// PORT: a source must outlive its diagnostics, even on the cycle path
+// through parse_extended_config that bypasses the extended config cache.
 fn read_json_config_file(
     file_name: &str,
     path: Path,
-    read_file: &dyn Fn(&str) -> (String, bool),
+    host: &dyn ParseConfigHost,
 ) -> (TsConfigSourceFile, Vec<Diagnostic>) {
     let (text, diagnostic) =
-        try_read_file(file_name, &mut |name: &str| read_file(name), Vec::new());
+        try_read_file(file_name, &mut |name| host.fs().read_file(name), Vec::new());
+    #[cfg(all(target_family = "wasm", feature = "wasm-language-service"))]
+    if let Some(file) = host.lease_config_source_file(file_name, &path, &text) {
+        return (file, diagnostic);
+    }
     let parse_options = SourceFileParseOptions {
         file_name: file_name.to_string(),
         path,
@@ -247,8 +252,7 @@ pub fn parse_extended_config(
     host: &dyn ParseConfigHost,
     extended_config_cache: Option<&dyn ExtendedConfigCache>,
 ) -> ExtendedConfigCacheEntry {
-    let (mut extended_result, read_errors) =
-        read_json_config_file(file_name, path, &|name| host.fs().read_file(name));
+    let (mut extended_result, read_errors) = read_json_config_file(file_name, path, host);
     let mut entry = ExtendedConfigCacheEntry::default();
 
     if !read_errors.is_empty() {
@@ -1878,8 +1882,13 @@ pub fn get_parsed_command_line_of_config_file_path(
         return (None, errors);
     }
 
-    let ts_config_source_file =
-        new_tsconfig_source_file_from_file_path(config_file_name, path, &config_file_text);
+    #[cfg(all(target_family = "wasm", feature = "wasm-language-service"))]
+    let leased = sys.lease_config_source_file(config_file_name, &path, &config_file_text);
+    #[cfg(not(all(target_family = "wasm", feature = "wasm-language-service")))]
+    let leased = None;
+    let ts_config_source_file = leased.unwrap_or_else(|| {
+        new_tsconfig_source_file_from_file_path(config_file_name, path, &config_file_text)
+    });
     // tsConfigSourceFile.resolvedPath = tsConfigSourceFile.FileName()
     // tsConfigSourceFile.originalFileName = tsConfigSourceFile.FileName()
     (

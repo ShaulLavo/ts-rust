@@ -2,3 +2,8 @@
 /ts_rust.wasm
 /LICENSE
 /NOTICE.txt
+/file-map.js
+/language-service.js
+/language-service-worker.js
+/node-language-service.js
+/service-protocol.js

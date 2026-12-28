@@ -1040,9 +1040,10 @@ impl Binder<'_> {
 
     fn bind_children_by_kind(&mut self, node: Node) {
         if self.current_flow == self.unreachable_flow {
-            node.try_set_flow_node(FlowNodeId::NIL);
-            if is_potentially_executable_node(node) {
-                add_node_flags(node, NodeFlags::UNREACHABLE);
+            Self::mark_unreachable(node);
+            #[cfg(all(target_family = "wasm", feature = "wasm-language-service"))]
+            if node.kind() == SyntaxKind::BinaryExpression {
+                return self.bind_unreachable_binary(node);
             }
             return self.bind_each_child(node);
         }
@@ -1099,6 +1100,39 @@ impl Binder<'_> {
             SyntaxKind::BindingElement => self.bind_binding_element_flow(node),
             SyntaxKind::Parameter => self.bind_parameter_flow(node),
             _ => self.bind_each_child(node),
+        }
+    }
+
+    #[inline]
+    fn mark_unreachable(node: Node) {
+        node.try_set_flow_node(FlowNodeId::NIL);
+        if is_potentially_executable_node(node) {
+            add_node_flags(node, NodeFlags::UNREACHABLE);
+        }
+    }
+
+    // Go: binder/binder.go:1674 bindChildren
+    // PORT: unreachable children bypass the normal binary flow walk. Keep
+    // Go's child order on the heap for the small stack of a browser worker.
+    #[cfg(all(target_family = "wasm", feature = "wasm-language-service"))]
+    fn bind_unreachable_binary(&mut self, node: Node) {
+        let mut stack = vec![node.iter_children()];
+        while let Some(children) = stack.last_mut() {
+            let Some(child) = children.next() else {
+                stack.pop();
+                continue;
+            };
+            if child.kind() != SyntaxKind::BinaryExpression
+                || self.current_flow != self.unreachable_flow
+            {
+                self.bind(child);
+                continue;
+            }
+            super::binder_p1::note_parse_error(child);
+            self.bind_binary_expression(child);
+            Self::mark_unreachable(child);
+            stack.push(child.iter_children());
+            self.check_depth(stack.len());
         }
     }
 

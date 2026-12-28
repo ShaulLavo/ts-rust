@@ -40,7 +40,7 @@ env:
 jobs:
   lint:
     name: fmt, codegen, clippy
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -63,13 +63,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Blacksmith runners (the pingdotgg org has the app), as T3 Code uses. The Windows runner
-        # builds x86_64-pc-windows-msvc.
         runner:
-          - blacksmith-16vcpu-ubuntu-2404
-          - blacksmith-16vcpu-ubuntu-2404-arm
-          - blacksmith-12vcpu-macos-26
-          - blacksmith-16vcpu-windows-2025
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - macos-26-intel
+          - windows-2025
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     # Git Bash on Windows.
@@ -126,7 +124,7 @@ jobs:
       # In the shipped tsc a panic that leaves a drop ends the process (crates/ts_goport/scripts/build-release.sh). One runner
       # builds the tests in that way, so that a test finds such a panic. The std needs the flag too.
       - name: End at a panic that leaves a drop
-        if: matrix.runner == 'blacksmith-16vcpu-ubuntu-2404'
+        if: matrix.runner == 'ubuntu-24.04'
         run: |
           rustup component add rust-src
           {
@@ -143,6 +141,10 @@ jobs:
           cargo test --release --locked --workspace --no-run
           cargo test --release --locked -p ts_goport --test go_baselines --no-run
       - name: Unit and integration tests
+        # The emit-pool fixtures require workers even when all four CPUs
+        # would normally be reserved for the type checkers.
+        env:
+          GOPORT_EMIT_THREADS: 2
         run: cargo test --release --locked --workspace --no-fail-fast
       # go_baselines has `test = false`, so --workspace skips it. TestLocal (about 12,700 compiler
       # cases) runs in 4 shards in goport-tests.sh, in the revision pipeline; the rest of the default
@@ -179,21 +181,17 @@ jobs:
             go build -trimpath -ldflags "-X $(go list ./internal/core).version=$npm" -o "$RUNNER_TEMP/go/tsc.exe" ./cmd/tsc)
           cargo build --release --locked -p ts_goport --bin tsgo
           scripts/goport/win-go-compare.sh target/release/tsgo.exe "$RUNNER_TEMP/go/tsc.exe" "$RUNNER_TEMP/win-go"
-      # Intel Macs: the release ships an x86_64-apple-darwin tsc (release.yml builds it on an arm64
-      # Mac). A cross check of the tsc here finds compile errors in its cfg paths on each PR.
-      - name: Check x86_64-apple-darwin
+      # Run the suite on Intel and check the Apple Silicon target on the same Mac.
+      - name: Check aarch64-apple-darwin
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
-          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-apple-darwin
-          cargo check --locked -p ts_goport --bin tsgo --target x86_64-apple-darwin
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-darwin
+          cargo check --locked -p ts_goport --bin tsgo --target aarch64-apple-darwin
 
-  # The wasm module of npm/wasm on a fast profile, and the package's tests in Node. The protected set
-  # builds no wasm32 target, so it did not see a checker panic that only the wasm build had (issue
-  # #83). Its repro is a test in npm/wasm/test/tsc.test.mjs.
   wasm:
     name: wasm
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -205,28 +203,18 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      # The release profile and no wasm-opt: about 1.5 minutes on 32 vCPU with no cache.
-      - name: Build the module
-        run: scripts/wasm/build.sh
-        env:
-          WASM_PROFILE: release
-          WASM_OPT: none
-      # `npm test` runs `node --test test/*.test.mjs`, with the #83 repro in test/tsc.test.mjs.
-      - name: Package tests
-        working-directory: npm/wasm
-        run: npm test
-      # The same with the settings that ship: the size profile, its own toolchain and wasm-opt.
-      - name: Build the module that ships
-        run: scripts/wasm/build.sh
-      - name: Package tests of the module that ships
-        working-directory: npm/wasm
-        run: npm test
+      - name: Build and test the compiler-only package
+        run: |
+          scripts/wasm/build.sh
+          node --test npm/wasm/test/tsc.test.mjs
+      - name: Test the language service and compiler on both Wasm profiles
+        run: scripts/wasm/test-lsp.sh
       # The wasm-only Rust tests, in Node: release_checker in crates/ts_wasm, and the WASI case
       # probe of goport_util's osvfs.rs (#89). The probe keeps its first answer, so its second test
       # runs alone (--ignored).
       - name: wasm unit tests
         run: |
-          cargo test --locked -p ts_wasm --target wasm32-wasip1
+          cargo test --locked -p ts_wasm --features language-service --target wasm32-wasip1
           cargo test --locked -p goport_util --lib --target wasm32-wasip1 -- osvfs::wasi_tests --nocapture
           cargo test --locked -p goport_util --lib --target wasm32-wasip1 -- osvfs::wasi_tests --ignored --nocapture
         env:
@@ -238,6 +226,6 @@ jobs:
       # rustc warnings and the workspace lints; full clippy applies to ts_wasm.
       - name: clippy wasm32
         run: |
-          cargo clippy --locked --target wasm32-wasip1 -p ts_wasm -p goport_core -p goport_util -p goport_lsproto -p goport_packed --all-targets -- -D warnings
+          cargo clippy --locked --target wasm32-wasip1 --features ts_wasm/language-service -p ts_wasm -p goport_core -p goport_util -p goport_lsproto -p goport_packed --all-targets -- -D warnings
           cargo clippy --locked --target wasm32-wasip1 -p ts_goport --lib --bins --examples -- -D warnings
           cargo clippy --locked --target wasm32-wasip1 -p ts_goport --lib --profile test -- -D warnings

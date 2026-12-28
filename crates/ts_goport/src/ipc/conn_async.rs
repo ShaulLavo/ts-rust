@@ -2201,13 +2201,14 @@ pub(crate) mod tests {
     /// context. `wait` notes whether its context is done within 1 s. `late`
     /// makes a call, waits until the read loop ended, makes a second call,
     /// notes both errors and returns the second. `calls` makes 3 calls and
-    /// notes their results; `slowcalls` too, but it waits `HOLD` after the
-    /// first. `hcall` makes a call with its own context (the handler
+    /// notes their results. `slowcalls` waits `HOLD` after the first and
+    /// `laggedcalls` starts with a lag on the Go clock.
+    /// `hcall` makes a call with its own context (the handler
     /// context, as the API's module resolver) and notes the result. `lags`
     /// sets its frame's lag to 0, makes 2 calls and notes the lag after
-    /// each. `hold` waits `HOLD` and does not look at its context;
-    /// `holdcall` then makes a call and notes its result. `bgcall` makes a
-    /// call with a context that is never done and notes the result.
+    /// each. `hold` waits `HOLD` and does not look at its context.
+    /// `bgcall` makes a call with a context that is never done and notes
+    /// the result.
     /// `endnotify` and `endcall` note `start`, wait until the read loop
     /// ended, then notify, or call with a context that is never done, and
     /// note the result. Other requests answer `true`.
@@ -2237,7 +2238,7 @@ pub(crate) mod tests {
                 Ok(_) => "ok".to_string(),
                 Err(err) => err.error(),
             };
-            // Waits up to 5 s until the reader thread ended the read loop.
+            // Waits until the reader thread ended the read loop.
             // This is a wait on the Go side: Go's handler goroutine waits
             // until the read loop of `Run` ended (its deferred
             // `closePendingCalls` set `terminal`), so it runs after the end.
@@ -2253,10 +2254,12 @@ pub(crate) mod tests {
                     .borrow()
                     .clone()
                     .expect("run reads on its thread");
-                let end = Instant::now() + Duration::from_secs(5);
-                while !lock(&reader.inbox.state).ended && Instant::now() < end {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                let inbox = &reader.inbox;
+                let (state, _) = inbox
+                    .ready
+                    .wait_timeout_while(lock(&inbox.state), DEADLOCK, |state| !state.ended)
+                    .unwrap_or_else(PoisonError::into_inner);
+                assert!(state.ended, "the reader thread did not finish");
                 if let Some(lag) = conn.frames.borrow_mut().last_mut() {
                     *lag = Duration::ZERO;
                 }
@@ -2267,16 +2270,12 @@ pub(crate) mod tests {
                     std::thread::sleep(HOLD);
                     return Ok(None);
                 }
-                "holdcall" => {
-                    std::thread::sleep(HOLD);
-                    let result = text(conn().call(&self.call_ctx, "callback", None));
-                    self.notes
-                        .send(format!("holdcall | {result}"))
-                        .expect("notes");
-                    return Ok(None);
-                }
-                "calls" | "slowcalls" => {
+                "calls" | "slowcalls" | "laggedcalls" => {
                     let conn = conn();
+                    // Give Go a head start for the length of the test's hang
+                    // cap. Its first reply and second call then precede EOF
+                    // even when the reader gets the reply and EOF together.
+                    let _frame = (method == "laggedcalls").then(|| Frame::push(&conn, DEADLOCK));
                     let mut results = Vec::new();
                     for i in 0..3 {
                         if i == 1 && method == "slowcalls" {
@@ -2848,10 +2847,8 @@ pub(crate) mod tests {
     const HOLD: Duration = Duration::from_millis(300);
 
     /// Starts a request of `method` (id 1) that calls the client back, then
-    /// a request of `hold` (id 2: `hold` or `holdcall`) that runs nested in
-    /// that call's wait, and returns about 50 ms into the hold: the reader
-    /// thread has read id 2 (`reads` of `run_on_reader_with_reads`, which
-    /// no read took yet) and waits in its third read.
+    /// a nested request (id 2). The reader waits in its third read.
+    /// `hold` sleeps for a fixed interval. `endcall` signals its own start.
     fn hold_a_call(client: &UnixStream, reads: &Receiver<()>, method: &str, hold: &str) {
         let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}"}}"#);
         write_framed(client, &body);
@@ -2860,7 +2857,9 @@ pub(crate) mod tests {
         let body = format!(r#"{{"jsonrpc":"2.0","id":2,"method":"{hold}"}}"#);
         write_framed(client, &body);
         wait_for_reads(reads, 3);
-        std::thread::sleep(Duration::from_millis(50));
+        if hold == "hold" {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// The rest of the stream after `run` returned: what the connection
@@ -2970,22 +2969,23 @@ pub(crate) mod tests {
     fn test_async_conn_reader_held_call_keeps_its_reply_at_the_end() {
         let ctx = context::background();
         let (client, notes, run_done, runner, reads) = run_on_reader_with_reads(&ctx);
-        hold_a_call(&client, &reads, "calls", "holdcall");
+        hold_a_call(&client, &reads, "laggedcalls", "endcall");
+        let start = notes
+            .recv_timeout(DEADLOCK)
+            .expect("nested request started");
+        assert_eq!(start, "endcall | start");
         write_framed(&client, r#"{"jsonrpc":"2.0","id":"api1","result":null}"#);
-        std::thread::sleep(Duration::from_millis(100));
         client
             .shutdown(std::net::Shutdown::Write)
             .expect("shutdown");
-        let first = notes.recv_timeout(Duration::from_secs(5)).expect("note");
-        assert_eq!(first, "holdcall | ipc: connection closed");
-        let note = notes.recv_timeout(Duration::from_secs(5)).expect("note");
+        let first = notes.recv_timeout(DEADLOCK).expect("note");
+        assert_eq!(first, "endcall | ipc: connection closed");
+        let note = notes.recv_timeout(DEADLOCK).expect("note");
         assert_eq!(
             note,
-            r#"calls | ["ok", "ipc: connection closed", "ipc: connection closed"]"#
+            r#"laggedcalls | ["ok", "ipc: connection closed", "ipc: connection closed"]"#
         );
-        let result = run_done
-            .recv_timeout(Duration::from_secs(5))
-            .expect("run returned");
+        let result = run_done.recv_timeout(DEADLOCK).expect("run returned");
         assert_eq!(result, Ok(()));
         runner.join().expect("run thread");
         // api2 is the nested call (no write), api3 the request's second.

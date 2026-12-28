@@ -3,6 +3,9 @@
 // It needs only WebAssembly, TextEncoder, TextDecoder, crypto and
 // performance, so it runs in Node, Deno, Bun and browsers.
 
+import { readDirectory, serviceFiles } from "./file-map.js";
+import { startService } from "./language-service.js";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 // For file text: keeps a leading BOM (--emitBOM), which `decoder` drops.
@@ -236,12 +239,23 @@ function prepareRun(module, options) {
     });
 
     let exports;
+    function attach(instance) {
+        exports = instance.exports;
+        memory = exports.memory;
+        return exports;
+    }
     return {
         imports,
+        attach,
+        detach() {
+            exports = undefined;
+            memory = undefined;
+            staged = undefined;
+        },
+        stderrText: () => stderrText + stderrDecoder.decode(),
         /** Writes the request into `instance` and returns its `ts_run`. */
         start(instance) {
-            exports = instance.exports;
-            memory = exports.memory;
+            attach(instance);
             let flags = 0;
             if (diagnosticsJson) flags |= FLAG_DIAGNOSTICS_JSON;
             if (caseInsensitive) flags |= FLAG_CASE_INSENSITIVE;
@@ -321,8 +335,7 @@ export function runTsc(module, options) {
 export async function runTscAsync(module, options) {
     const run = prepareRun(module, options);
     const tsRun = run.start(await WebAssembly.instantiate(module, run.imports));
-    const jspi = typeof WebAssembly.promising === "function" && typeof document === "undefined";
-    const call = jspi ? WebAssembly.promising(tsRun) : tsRun;
+    const call = asyncWasmCall(tsRun);
     let exitCode;
     let error;
     try {
@@ -331,6 +344,19 @@ export async function runTscAsync(module, options) {
         error = thrown;
     }
     return run.result(exitCode, error);
+}
+
+function asyncWasmCall(fn, jspi = true) {
+    const useJspi = jspi && typeof WebAssembly.promising === "function" && typeof document === "undefined";
+    return useJspi ? WebAssembly.promising(fn) : fn;
+}
+
+/** A persistent, in-memory editor service. Run it in a worker in browsers. */
+export async function createLanguageService(module, options = {}) {
+    const { files, fs } = serviceFiles(options, memoryFileSystem);
+    const run = prepareRun(module, { ...options, fs });
+    const exports = run.attach(await WebAssembly.instantiate(module, run.imports));
+    return startService(exports, run, files, options, asyncWasmCall);
 }
 
 /**
@@ -355,18 +381,7 @@ export function memoryFileSystem(files = new Map()) {
             if (text !== undefined) return { isDirectory: false, size: encoder.encode(text).length, mtimeMs: 0 };
             return isDir(path) ? { isDirectory: true, size: 0, mtimeMs: 0 } : undefined;
         },
-        readDirectory(path) {
-            const prefix = dirPrefix(path);
-            const entries = new Map();
-            for (const key of map.keys()) {
-                if (!key.startsWith(prefix)) continue;
-                const rest = key.slice(prefix.length);
-                const slash = rest.indexOf("/");
-                const name = slash < 0 ? rest : rest.slice(0, slash);
-                if (!entries.has(name)) entries.set(name, slash < 0 ? "file" : "directory");
-            }
-            return entries.size || isDir(path) ? [...entries].map(([name, kind]) => ({ name, kind })) : undefined;
-        },
+        readDirectory: path => readDirectory(map, path),
         realpath: path => (map.has(path) || isDir(path) ? path : undefined),
         writeFile(path, data, append) {
             if (isDir(path)) return `open ${path}: is a directory`;

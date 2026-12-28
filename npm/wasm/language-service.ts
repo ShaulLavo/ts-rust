@@ -1,5 +1,5 @@
 import type { LanguageService, LanguageServiceOptions } from "./core.js";
-import { fileEntries } from "./file-map.js";
+import { fileEntries, type FileUpdates } from "./file-map.js";
 import { Action, type ServiceError } from "./service-protocol.js";
 
 const encoder = new TextEncoder();
@@ -23,7 +23,7 @@ type Invoke = () => void | Promise<void>;
 export async function startService(
     exports: ServiceExports | undefined,
     host: Host,
-    files: Map<string, string>,
+    files: FileUpdates,
     options: LanguageServiceOptions,
     asyncWasmCall: (fn: Invoke, jspi?: boolean) => Invoke,
 ): Promise<LanguageService> {

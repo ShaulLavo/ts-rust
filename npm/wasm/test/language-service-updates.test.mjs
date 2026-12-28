@@ -217,3 +217,69 @@ test("a workspace without a configuration finds TypeScript and JavaScript source
         assert.deepEqual(await diagnostics(service, "/p/b.js"), [{ code: 2322, line: 2, character: 13 }]);
     } finally { await service.dispose(); }
 });
+
+test("case-insensitive workspace discovery respects a mixed-case config", async () => {
+    const service = await createCoreLanguageService(await loadModule(), {
+        cwd: "/p",
+        caseInsensitive: true,
+        files: {
+            "/p/TsConfig.json": '{"files":["a.ts"]}',
+            "/p/A.ts": 'export const n: number = "wrong";',
+            "/p/b.ts": "export const b = 1;",
+        },
+    });
+    try {
+        assert.deepEqual(await diagnostics(service, "/p/a.ts"), [{ code: 2322, line: 0, character: 13 }]);
+        await assert.rejects(diagnostics(service, "/p/b.ts"), /not part of the program/);
+        await service.updateFiles({ "/P/tsconfig.json": '{"files":["B.ts"]}' });
+        assert.deepEqual(await diagnostics(service, "/p/b.ts"), []);
+        await assert.rejects(diagnostics(service, "/p/A.ts"), /not part of the program/);
+    } finally {
+        await service.dispose();
+    }
+});
+
+test("case-insensitive edits and deletes address one source in an explicit project", async () => {
+    const service = await createCoreLanguageService(await loadModule(), {
+        cwd: "/p",
+        caseInsensitive: true,
+        args: ["--types", "", "/p/A.ts"],
+        files: { "/p/A.ts": "export const value = 1;" },
+    });
+    const hover = () => service.request("textDocument/hover", {
+        textDocument: { uri: "file:///p/A.ts" },
+        position: { line: 0, character: 14 },
+    });
+    try {
+        assert.match(JSON.stringify(await hover()), /value.*1/);
+        await service.updateFiles({ "/P/a.ts": 'export const value = "changed";' });
+        assert.match(JSON.stringify(await hover()), /changed/);
+        await service.deleteFiles(["/p/a.TS"]);
+        await assert.rejects(hover(), /not part of the program/);
+    } finally {
+        await service.dispose();
+    }
+});
+
+test("case-insensitive roots preserve file spelling and keep dotted I distinct", async () => {
+    const service = await createCoreLanguageService(await loadModule(), {
+        cwd: "/p",
+        caseInsensitive: true,
+        files: {
+            "/P/Src/İ.ts": "export const value = 1;",
+            "/p/src/i.ts": 'export const value: string = 1;',
+            "/p/src/Main.ts": 'import { value } from "./i"; export const check: number = value;',
+        },
+    });
+    try {
+        assert.deepEqual(await diagnostics(service, "/p/src/İ.ts"), []);
+        assert.deepEqual(await diagnostics(service, "/P/SRC/I.ts"), [{ code: 2322, line: 0, character: 13 }]);
+        const target = await service.request("textDocument/definition", {
+            textDocument: { uri: "file:///p/src/main.ts" },
+            position: { line: 0, character: 59 },
+        });
+        assert.match(JSON.stringify(target), /\/i\.ts"/);
+    } finally {
+        await service.dispose();
+    }
+});

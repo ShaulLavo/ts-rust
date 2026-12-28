@@ -3,7 +3,7 @@
 // It needs only WebAssembly, TextEncoder, TextDecoder, crypto and
 // performance, so it runs in Node, Deno, Bun and browsers.
 
-import { fileEntries } from "./file-map.js";
+import { readDirectory, serviceFiles } from "./file-map.js";
 import { startService } from "./language-service.js";
 
 const encoder = new TextEncoder();
@@ -353,8 +353,7 @@ function asyncWasmCall(fn, jspi = true) {
 
 /** A persistent, in-memory editor service. Run it in a worker in browsers. */
 export async function createLanguageService(module, options = {}) {
-    const files = new Map(fileEntries(options.files));
-    const fs = memoryFileSystem(files);
+    const { files, fs } = serviceFiles(options, memoryFileSystem);
     const run = prepareRun(module, { ...options, fs });
     const exports = run.attach(await WebAssembly.instantiate(module, run.imports));
     return startService(exports, run, files, options, asyncWasmCall);
@@ -382,18 +381,7 @@ export function memoryFileSystem(files = new Map()) {
             if (text !== undefined) return { isDirectory: false, size: encoder.encode(text).length, mtimeMs: 0 };
             return isDir(path) ? { isDirectory: true, size: 0, mtimeMs: 0 } : undefined;
         },
-        readDirectory(path) {
-            const prefix = dirPrefix(path);
-            const entries = new Map();
-            for (const key of map.keys()) {
-                if (!key.startsWith(prefix)) continue;
-                const rest = key.slice(prefix.length);
-                const slash = rest.indexOf("/");
-                const name = slash < 0 ? rest : rest.slice(0, slash);
-                if (!entries.has(name)) entries.set(name, slash < 0 ? "file" : "directory");
-            }
-            return entries.size || isDir(path) ? [...entries].map(([name, kind]) => ({ name, kind })) : undefined;
-        },
+        readDirectory: path => readDirectory(map, path),
         realpath: path => (map.has(path) || isDir(path) ? path : undefined),
         writeFile(path, data, append) {
             if (isDir(path)) return `open ${path}: is a directory`;

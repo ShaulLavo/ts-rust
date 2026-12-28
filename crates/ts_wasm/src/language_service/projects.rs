@@ -26,6 +26,7 @@ pub(super) struct Projects {
     previous: Vec<Rc<compiler::NewProgram>>,
     open: HashSet<String>,
     pending: BTreeSet<String>,
+    symbol_files: BTreeSet<String>,
 }
 
 fn key(name: &str) -> String {
@@ -76,9 +77,14 @@ impl Projects {
         if let Some(project) = self.by_directory.get(&name) {
             return project.clone();
         }
-        let project = if let Some(path) = config_for_directory(&directory, &HostFs::new()) {
+        let fs = HostFs::new();
+        let options = tspath::ComparePathsOptions {
+            use_case_sensitive_file_names: fs.use_case_sensitive_file_names(),
+            ..Default::default()
+        };
+        let project = if let Some(path) = config_for_directory(&directory, &fs) {
             Project::Config(key(&path))
-        } else if tspath::contains_path(cwd, &directory, &tspath::ComparePathsOptions::default()) {
+        } else if tspath::contains_path(cwd, &directory, &options) {
             Project::Inferred(cwd.into())
         } else {
             Project::Inferred("/".into())
@@ -124,10 +130,19 @@ impl Projects {
                 .1
                 .is_nil()
         {
-            project = Project::Open(file.into());
+            project = Project::Open(key(file));
             self.ensure(&project, cwd, args, cache, lines)?;
         }
+        if !file.is_empty() && matches!(project, Project::Inferred(_) | Project::Open(_)) {
+            self.symbol_files.insert(key(file));
+        }
         Ok(project)
+    }
+
+    // Inferred programs have no stable config path. Re-select their sources
+    // against the latest configs and open set when searching the workspace.
+    pub(super) fn take_symbol_files(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.symbol_files)
     }
 
     pub(super) fn get(&self, project: &Project) -> &ls::LanguageService {

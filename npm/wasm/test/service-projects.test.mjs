@@ -80,3 +80,38 @@ test("unconfigured files can be queried outside the initial directory", async t 
     assert.deepEqual(await codes(service, east), [2322]);
     assert.deepEqual(await codes(service, west), [2322]);
 });
+
+test("case-sensitive containment keeps a sibling with different spelling outside cwd", async t => {
+    const sibling = "/Repo/b.ts";
+    const service = await workspace(t, { files: { "/repo/a.ts": implicit, [sibling]: source } });
+    assert.deepEqual(await codes(service, sibling), [2322]);
+});
+
+async function symbols(service, query) {
+    const items = await service.request("workspace/symbol", { query });
+    return items.map(symbol => symbol.name);
+}
+
+test("workspace symbols reselect an inferred project outside cwd after an edit", async t => {
+    const service = await workspace(t, { files: { [east]: "export class Circle {}" } });
+    assert.deepEqual(await codes(service, east), []);
+    await service.updateFiles({ [east]: "export class Square {}" });
+    assert.deepEqual(await symbols(service, "Square"), ["Square"]);
+    assert.deepEqual(await symbols(service, "Circle"), []);
+    await service.updateFiles({ "/east/tsconfig.json": strict });
+    assert.deepEqual(await symbols(service, "Square"), ["Square"]);
+    await service.deleteFiles([east, "/east/tsconfig.json"]);
+    assert.deepEqual(await symbols(service, "Square"), []);
+});
+
+test("an excluded open file keeps one symbol across spelling and text changes until close", async t => {
+    const service = await workspace(t, { caseInsensitive: true });
+    await service.updateFiles({ [excluded]: "export class Circle {}" }, { openFiles: [excluded] });
+    assert.deepEqual(await codes(service, excluded), []);
+    assert.deepEqual(await codes(service, excluded.toUpperCase()), []);
+    assert.deepEqual(await symbols(service, "Circle"), ["Circle"]);
+    await service.updateFiles({ [excluded]: "export class Square {}" });
+    assert.deepEqual(await symbols(service, "Square"), ["Square"]);
+    await service.updateFiles({}, { openFiles: [] });
+    assert.deepEqual(await symbols(service, "Square"), []);
+});

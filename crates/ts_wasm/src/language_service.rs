@@ -177,6 +177,19 @@ impl Service {
         )
     }
 
+    fn symbols(&mut self, params: &Value) -> Result<String, ServiceError> {
+        let fs = host::HostFs::new();
+        for file in self.projects.take_symbol_files() {
+            if fs.file_exists(&file) {
+                self.prepare(&file)?;
+            }
+        }
+        if self.projects.is_empty() && (!self.args.is_empty() || fs.directory_exists(&self.cwd)) {
+            self.prepare("")?;
+        }
+        self.projects.symbols(&self.context, params)
+    }
+
     fn request(&mut self, method: &str, params: &Value) -> Result<String, ServiceError> {
         let method: Method = serde_json::from_value(Value::String(method.into()))
             .map_err(|_| ServiceError::MethodNotFound(method.into()))?;
@@ -189,10 +202,7 @@ impl Service {
             )?;
         }
         if matches!(method, Method::WorkspaceSymbol) {
-            if self.projects.is_empty() {
-                self.prepare("")?;
-            }
-            return self.projects.symbols(&self.context, params);
+            return self.symbols(params);
         }
         if matches!(method, Method::CompletionResolve) {
             let path = requests::completion_file_name(params)?;

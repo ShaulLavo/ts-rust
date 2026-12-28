@@ -16,7 +16,7 @@ pub(super) enum Project {
     Explicit,
     Config(String),
     Inferred(String),
-    Open(String),
+    Open,
 }
 
 #[derive(Default)]
@@ -124,26 +124,70 @@ impl Projects {
         cache: &Rc<ParseCache>,
         lines: &LineMaps,
     ) -> Result<Project, ServiceError> {
-        let mut project = self.select(cwd, file, args);
-        self.ensure(&project, cwd, args, cache, lines)?;
-        if !file.is_empty()
-            && args.is_empty()
-            && self.open.contains(&key(file))
-            && self.live[&project]
-                .try_get_program_and_file(file)
-                .1
-                .is_nil()
-        {
-            project = Project::Open(key(file));
-            self.ensure(&project, cwd, args, cache, lines)?;
+        if !file.is_empty() && args.is_empty() && self.open.contains(&key(file)) {
+            let project = self.select_open(file, cwd, cache, lines)?;
+            if project == Project::Open && !self.live.contains_key(&project) {
+                self.load_open(cwd, cache, lines)?;
+            }
+            return Ok(project);
         }
+        let project = self.select(cwd, file, args);
+        self.ensure(&project, cwd, args, cache, lines)?;
         if !file.is_empty() && matches!(project, Project::Inferred(_)) {
             self.inferred_files.insert(key(file));
         }
         Ok(project)
     }
 
-    // A config edit can move an open caller into or out of its own program.
+    fn select_open(
+        &mut self,
+        file: &str,
+        cwd: &str,
+        cache: &Rc<ParseCache>,
+        lines: &LineMaps,
+    ) -> Result<Project, ServiceError> {
+        let project = self.select(cwd, file, &[]);
+        if !matches!(project, Project::Config(_)) {
+            return Ok(Project::Open);
+        }
+        self.ensure(&project, cwd, &[], cache, lines)?;
+        let (_, source) = self.live[&project].try_get_program_and_file(file);
+        if source.is_nil() {
+            return Ok(Project::Open);
+        }
+        Ok(project)
+    }
+
+    // Go: project/projectcollectionbuilder.go collectInferredProjectRoots.
+    // Open files outside configured programs share globals and imports. Using
+    // the workspace glob here would pull dormant callers into rename.
+    fn load_open(
+        &mut self,
+        cwd: &str,
+        cache: &Rc<ParseCache>,
+        lines: &LineMaps,
+    ) -> Result<(), ServiceError> {
+        let fs = HostFs::new();
+        let mut args = vec![
+            "--allowJs".into(),
+            "--noEmit".into(),
+            "--jsx".into(),
+            "preserve".into(),
+        ];
+        for file in self.open.clone() {
+            if !fs.file_exists(&file) {
+                continue;
+            }
+            match self.select_open(&file, cwd, cache, lines) {
+                Ok(Project::Open) => args.push(file),
+                Ok(_) | Err(ServiceError::Configuration { .. }) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        self.ensure(&Project::Open, cwd, &args, cache, lines)
+    }
+
+    // A config edit can move an open caller between programs.
     // Symbol searches also revisit queried files without a stable config path.
     fn refresh_files(
         &mut self,
@@ -182,7 +226,7 @@ impl Projects {
 
     pub(super) fn navigation_projects(&self) -> impl Iterator<Item = &ls::LanguageService> {
         self.live.iter().filter_map(|(key, language)| {
-            matches!(key, Project::Config(_) | Project::Open(_)).then_some(language)
+            matches!(key, Project::Config(_) | Project::Open).then_some(language)
         })
     }
 

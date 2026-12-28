@@ -98,3 +98,73 @@ test("rename and references track an open caller across config exclusion and clo
     assert.deepEqual((await rename()).changes, edits);
     assert.deepEqual(await references(), []);
 });
+
+async function checkCallers(service, active) {
+    const target = { textDocument: document(palette), position: range(source).start };
+    const newName = "quantity";
+    const changes = { [document(palette).uri]: [{ range: range(source), newText: newName }] };
+    const references = [];
+    if (active) {
+        changes[document(preview).uri] = [{ range: range(caller), newText: newName }];
+        references.push({ uri: document(preview).uri, range: range(caller) });
+    }
+    const result = await service.request("textDocument/references", {
+        ...target, context: { includeDeclaration: false },
+    });
+    assert.deepEqual(result, references);
+    assert.deepEqual((await service.request("textDocument/rename", { ...target, newName })).changes, changes);
+}
+
+test("open callers survive removal of either config without searching dormant siblings", async t => {
+    const config = "/preview/tsconfig.json";
+    const service = await createLanguageService({ cwd: "/repo", files: { ...files, "/idle/use.ts": caller } });
+    t.after(() => service.dispose());
+    const openFiles = [palette, preview];
+    await service.updateFiles({}, { openFiles });
+    await checkCallers(service, true);
+    await service.deleteFiles([config]);
+    await checkCallers(service, true);
+    const report = await service.request("textDocument/diagnostic", { textDocument: document(preview) });
+    assert.deepEqual(report.items, []);
+    await checkCallers(service, true);
+    await service.updateFiles({}, { openFiles: [palette] });
+    await checkCallers(service, false);
+    await service.updateFiles({}, { openFiles });
+    await checkCallers(service, true);
+    await service.updateFiles({ [config]: "{}" });
+    await checkCallers(service, true);
+    await service.deleteFiles(["/palette/tsconfig.json"]);
+    await checkCallers(service, true);
+    await service.deleteFiles([config]);
+    await checkCallers(service, true);
+    await service.updateFiles({}, { openFiles: [palette] });
+    await checkCallers(service, false);
+});
+
+test("open roots share ambient declarations after config removal and drop closed callers", async t => {
+    const config = "/p/tsconfig.json";
+    const declaration = "/p/shared.d.ts";
+    const use = "/p/use.ts";
+    const ambient = "declare const base: number;";
+    const text = "export const chosen: number = base;";
+    const service = await createLanguageService({ cwd: "/p", files: {
+        [config]: '{"files":["shared.d.ts","use.ts"]}',
+        [declaration]: ambient,
+        [use]: text,
+        "/p/idle.ts": text,
+    } });
+    t.after(() => service.dispose());
+    const references = () => service.request("textDocument/references", {
+        textDocument: document(declaration), position: range(ambient).start, context: { includeDeclaration: false },
+    });
+    const expected = [{ uri: document(use).uri, range: range(text) }];
+    await service.updateFiles({}, { openFiles: [declaration, use] });
+    assert.deepEqual(await references(), expected);
+    await service.deleteFiles([config]);
+    assert.deepEqual(await references(), expected);
+    const report = await service.request("textDocument/diagnostic", { textDocument: document(use) });
+    assert.deepEqual(report.items, []);
+    await service.updateFiles({}, { openFiles: [declaration] });
+    assert.deepEqual(await references(), []);
+    assert.deepEqual(await service.request("workspace/symbol", { query: "chosen" }), []);
+});

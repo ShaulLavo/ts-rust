@@ -289,7 +289,8 @@ fn build_language(
     };
     let name = match project {
         Project::Explicit => cwd,
-        Project::Config(path) | Project::Open(path) | Project::Inferred(path) => path,
+        Project::Config(path) | Project::Inferred(path) => path,
+        Project::Open => project::INFERRED_PROJECT_NAME,
     };
     let program = ls_program::new_program(
         ProgramOptions {
@@ -335,16 +336,9 @@ fn read_config(
 ) -> Result<ParsedCommandLine, ServiceError> {
     let reader = crate::editor_config::EditorConfig::new(editor);
     let (config, errors) = match project {
-        Project::Explicit => reader.read_command_line(args),
+        Project::Explicit | Project::Open => reader.read_command_line(args),
         Project::Config(path) => reader.read_command_line(&["--project".into(), path.clone()]),
         Project::Inferred(directory) => reader.read_workspace(directory),
-        Project::Open(file) => reader.read_command_line(&[
-            "--allowJs".into(),
-            "--noEmit".into(),
-            "--jsx".into(),
-            "preserve".into(),
-            file.clone(),
-        ]),
     };
     check_config(&errors)?;
     let config =

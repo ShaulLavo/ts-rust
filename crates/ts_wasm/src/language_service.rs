@@ -179,12 +179,6 @@ impl Service {
 
     fn symbols(&mut self, params: &Value) -> Result<String, ServiceError> {
         let fs = host::HostFs::new();
-        self.projects.refresh_symbol_files(
-            &self.cwd,
-            &self.args,
-            &self.parse_cache,
-            &self.line_maps,
-        )?;
         if self.projects.is_empty() && (!self.args.is_empty() || fs.directory_exists(&self.cwd)) {
             self.prepare("")?;
         }
@@ -196,6 +190,7 @@ impl Service {
             .map_err(|_| ServiceError::MethodNotFound(method.into()))?;
         if method.is_navigation() || matches!(method, Method::WorkspaceSymbol) {
             self.projects.refresh_queried(
+                matches!(method, Method::WorkspaceSymbol),
                 &self.cwd,
                 &self.args,
                 &self.parse_cache,
@@ -223,7 +218,7 @@ impl Service {
             &self.context,
             method,
             &params,
-            self.projects.configured(),
+            self.projects.navigation_projects(),
         )
     }
 }

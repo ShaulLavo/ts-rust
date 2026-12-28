@@ -66,3 +66,35 @@ test("declaration rename follows an active relative caller across updates but le
     await service.updateFiles({ [preview]: "export const base = 2" });
     assert.deepEqual((await rename()).changes, { [document(palette).uri]: declaration });
 });
+
+test("rename and references track an open caller across config exclusion and close", async t => {
+    const config = "/p/tsconfig.json";
+    const declaration = "/p/index.ts";
+    const use = "/p/use.ts";
+    const text = "import * as theme from './index'; export const chosen = theme.base";
+    const service = await createLanguageService({ cwd: "/p", files: {
+        [config]: '{"files":["index.ts","use.ts"]}',
+        [declaration]: source,
+        [use]: text,
+    } });
+    t.after(() => service.dispose());
+    const target = { textDocument: document(declaration), position: range(source).start };
+    const newName = "quantity";
+    const rename = () => service.request("textDocument/rename", { ...target, newName });
+    const references = () => service.request("textDocument/references", {
+        ...target, context: { includeDeclaration: false },
+    });
+    const edits = { [document(declaration).uri]: [{ range: range(source), newText: newName }] };
+    const both = { ...edits, [document(use).uri]: [{ range: range(text), newText: newName }] };
+    const callerLocation = { uri: document(use).uri, range: range(text) };
+    await service.updateFiles({}, { openFiles: [declaration, use] });
+    assert.deepEqual((await rename()).changes, both);
+    await service.updateFiles({ [config]: '{"files":["index.ts"]}' });
+    assert.deepEqual((await rename()).changes, both);
+    assert.deepEqual(await references(), [callerLocation]);
+    await service.updateFiles({ [use]: text + "\n" });
+    assert.deepEqual(await references(), [callerLocation]);
+    await service.updateFiles({}, { openFiles: [declaration] });
+    assert.deepEqual((await rename()).changes, edits);
+    assert.deepEqual(await references(), []);
+});

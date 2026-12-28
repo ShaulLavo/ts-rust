@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use ts_goport::core::Diagnostic;
+use ts_goport::diag::No_inputs_were_found_in_config_file_0_Specified_include_paths_were_1_and_exclude_paths_were_2 as NO_INPUTS;
 use ts_goport::diagnostics::Category;
 use ts_goport::flags::ScriptKind;
 use ts_goport::frontend::compiler::CompilerHost;
@@ -81,7 +82,7 @@ impl<'a> EditorConfig<'a> {
     pub(crate) fn read_workspace(&self, cwd: &str) -> (Option<ParsedCommandLine>, Vec<Diagnostic>) {
         // Let the compiler expand the default include and excludes on the
         // seeded tree, including JavaScript in a workspace without a config.
-        let config = tsoptions::parse_json_config_file_content(
+        let mut config = tsoptions::parse_json_config_file_content(
             &CompilerOptionsValue::Map(IndexMap::new()),
             self,
             cwd,
@@ -90,6 +91,11 @@ impl<'a> EditorConfig<'a> {
             &[],
             None,
         );
+        // An inferred workspace can be empty. Only a real config can
+        // promise inputs that the compiler failed to find.
+        config
+            .errors
+            .retain(|error| error.message.code() != NO_INPUTS.code());
         (Some(config), Vec::new())
     }
 

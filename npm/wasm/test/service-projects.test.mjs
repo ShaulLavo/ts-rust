@@ -131,3 +131,43 @@ test("a malformed sibling config does not discard other symbol searches or preve
     assert.deepEqual(await symbols(service, "Triangle"), ["Triangle"]);
     assert.deepEqual(await symbols(service, "Square"), ["Square"]);
 });
+
+test("workspace symbols keep an open source when a config edit excludes it", async t => {
+    const path = "/p/use.ts";
+    const config = "/p/tsconfig.json";
+    const service = await workspace(t, { cwd: "/p", files: {
+        [config]: '{"files":["index.ts","use.ts"]}',
+        "/p/index.ts": "export const base = 1;",
+        [path]: "export class Circle {}",
+    } });
+    await service.updateFiles({}, { openFiles: [path] });
+    assert.deepEqual(await codes(service, path), []);
+    assert.deepEqual(await symbols(service, "Circle"), ["Circle"]);
+    await service.updateFiles({ [config]: '{"files":["index.ts"]}' });
+    assert.deepEqual(await symbols(service, "Circle"), ["Circle"]);
+    await service.updateFiles({ [path]: "export class Square {}" });
+    assert.deepEqual(await symbols(service, "Square"), ["Square"]);
+    await service.updateFiles({}, { openFiles: [] });
+    assert.deepEqual(await symbols(service, "Square"), []);
+});
+
+test("workspace symbols are empty after deleting the last inferred source at the root", async t => {
+    const path = "/a.ts";
+    const service = await workspace(t, { cwd: undefined, files: { [path]: "export class Circle {}" } });
+    assert.deepEqual(await codes(service, path), []);
+    assert.deepEqual(await symbols(service, "Circle"), ["Circle"]);
+    await service.deleteFiles([path]);
+    assert.deepEqual(await symbols(service, "Circle"), []);
+    await service.updateFiles({ "/package.json": "{}" });
+    assert.deepEqual(await symbols(service, "Circle"), []);
+    await service.updateFiles({ [path]: "export class Square {}" });
+    assert.deepEqual(await symbols(service, "Square"), ["Square"]);
+});
+
+test("a configured workspace with no matching inputs still reports its configuration error", async t => {
+    const service = await workspace(t, { cwd: "/p", files: {
+        "/p/tsconfig.json": '{"include":["missing/*.ts"]}',
+        "/p/index.ts": "export class Circle {}",
+    } });
+    await assert.rejects(symbols(service, "Circle"), error => error.data?.diagnostics?.[0]?.code === 18003);
+});

@@ -1,6 +1,6 @@
 //! Document-based project selection for a single-threaded editor instance.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use ts_goport::frontend::{compiler, tspath, vfs::Fs};
@@ -23,10 +23,10 @@ pub(super) enum Project {
 pub(super) struct Projects {
     by_directory: HashMap<String, Project>,
     live: BTreeMap<Project, ls::LanguageService>,
-    previous: Vec<Rc<compiler::NewProgram>>,
-    open: HashSet<String>,
+    previous: BTreeMap<Project, Rc<compiler::NewProgram>>,
+    open: BTreeSet<String>,
     pending: BTreeSet<String>,
-    symbol_files: BTreeSet<String>,
+    inferred_files: BTreeSet<String>,
 }
 
 fn key(name: &str) -> String {
@@ -51,15 +51,16 @@ impl Projects {
             return;
         }
         self.release_previous();
-        // Keep shared parses alive until the next successful build acquires them.
+        // Keep at most one generation. Each sibling needs its own parses
+        // until its replacement has acquired them.
         self.previous = std::mem::take(&mut self.live)
-            .into_values()
-            .map(|language| language.program.clone())
+            .into_iter()
+            .map(|(project, language)| (project, language.program.clone()))
             .collect();
     }
 
     fn release_previous(&mut self) {
-        for program in self.previous.drain(..) {
+        for program in std::mem::take(&mut self.previous).into_values() {
             ls_program::release_program(&program);
         }
     }
@@ -101,13 +102,16 @@ impl Projects {
         cache: &Rc<ParseCache>,
         lines: &LineMaps,
     ) -> Result<(), ServiceError> {
-        if !self.live.contains_key(project) {
-            let language = build_language(cwd, args, project, cache, lines.clone())?;
-            if let Project::Config(path) = project {
-                self.pending.remove(path);
-            }
-            self.live.insert(project.clone(), language);
-            self.release_previous();
+        if self.live.contains_key(project) {
+            return Ok(());
+        }
+        let language = build_language(cwd, args, project, cache, lines.clone())?;
+        if let Project::Config(path) = project {
+            self.pending.remove(path);
+        }
+        self.live.insert(project.clone(), language);
+        if let Some(program) = self.previous.remove(project) {
+            ls_program::release_program(&program);
         }
         Ok(())
     }
@@ -133,32 +137,41 @@ impl Projects {
             project = Project::Open(key(file));
             self.ensure(&project, cwd, args, cache, lines)?;
         }
-        if !file.is_empty() && matches!(project, Project::Inferred(_) | Project::Open(_)) {
-            self.symbol_files.insert(key(file));
+        if !file.is_empty() && matches!(project, Project::Inferred(_)) {
+            self.inferred_files.insert(key(file));
         }
         Ok(project)
     }
 
-    // Inferred programs have no stable config path. Re-select their sources
-    // against the latest configs and open set when searching the workspace.
-    pub(super) fn refresh_symbol_files(
+    // A config edit can move an open caller into or out of its own program.
+    // Symbol searches also revisit queried files without a stable config path.
+    fn refresh_files(
         &mut self,
+        include_inferred: bool,
         cwd: &str,
         args: &[String],
         cache: &Rc<ParseCache>,
         lines: &LineMaps,
     ) -> Result<(), ServiceError> {
+        if !args.is_empty() {
+            return Ok(());
+        }
         let fs = HostFs::new();
-        self.symbol_files.retain(|file| fs.file_exists(file));
-        for file in self.symbol_files.clone() {
+        let mut files = self.open.clone();
+        if include_inferred {
+            files.extend(self.inferred_files.iter().cloned());
+        }
+        for file in files {
+            if !fs.file_exists(&file) {
+                self.inferred_files.remove(&file);
+                continue;
+            }
             match self.for_file(&file, cwd, args, cache, lines) {
-                Ok(Project::Inferred(_) | Project::Open(_))
-                | Err(ServiceError::Configuration { .. }) => {}
-                Ok(_) => {
-                    self.symbol_files.remove(&file);
-                }
+                Ok(Project::Inferred(_)) | Err(ServiceError::Configuration { .. }) => continue,
+                Ok(_) => (),
                 Err(error) => return Err(error),
             }
+            self.inferred_files.remove(&file);
         }
         Ok(())
     }
@@ -167,16 +180,17 @@ impl Projects {
         &self.live[project]
     }
 
-    pub(super) fn configured(&self) -> impl Iterator<Item = &ls::LanguageService> {
-        self.live
-            .iter()
-            .filter_map(|(key, language)| matches!(key, Project::Config(_)).then_some(language))
+    pub(super) fn navigation_projects(&self) -> impl Iterator<Item = &ls::LanguageService> {
+        self.live.iter().filter_map(|(key, language)| {
+            matches!(key, Project::Config(_) | Project::Open(_)).then_some(language)
+        })
     }
 
     // An edit invalidates the programs, but a caller's project remains loaded
     // for navigation. Rebuild it only on a request that searches across files.
     pub(super) fn refresh_queried(
         &mut self,
+        include_inferred: bool,
         cwd: &str,
         args: &[String],
         cache: &Rc<ParseCache>,
@@ -198,7 +212,7 @@ impl Projects {
                 Err(error) => return Err(error),
             }
         }
-        Ok(())
+        self.refresh_files(include_inferred, cwd, args, cache, lines)
     }
 
     pub(super) fn symbols(
@@ -223,5 +237,60 @@ impl Drop for Projects {
     fn drop(&mut self) {
         self.invalidate();
         self.release_previous();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::Service;
+    use super::*;
+    use ts_goport::ast::SourceFile;
+    use ts_goport::project::parse_cache_key_for_file;
+
+    fn source(service: &mut Service, path: &str) -> Arc<SourceFile> {
+        let Ok(project) = service.prepare(path) else {
+            panic!("cannot load {path}");
+        };
+        service
+            .projects
+            .get(&project)
+            .program
+            .get_source_file(path)
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "the compiler test and service each install a process-wide filesystem"]
+    fn rebuilding_one_project_preserves_sibling_parses() {
+        let east = "/east/main.ts";
+        let west = "/west/main.ts";
+        let config = r#"{"compilerOptions":{"noLib":true,"types":[]},"files":["main.ts"]}"#;
+        crate::host::test_host::set_files([
+            ("/east/tsconfig.json".into(), config.into()),
+            ("/west/tsconfig.json".into(), config.into()),
+            (east.into(), "export const value = 1;".into()),
+            (west.into(), "export const other = 2;".into()),
+        ]);
+        let Ok(mut service) = Service::new(&serde_json::json!({"args": []})) else {
+            panic!("cannot start the language service");
+        };
+        let cache = service.parse_cache.clone();
+        let old = parse_cache_key_for_file(&source(&mut service, east));
+        let unchanged = source(&mut service, west);
+        service.projects.invalidate();
+        HostFs::new()
+            .write_file(east, "export const value = 3;")
+            .unwrap();
+        source(&mut service, east);
+        assert!(!cache.has(&old));
+        assert!(Arc::ptr_eq(&unchanged, &source(&mut service, west)));
+
+        service.projects.invalidate();
+        source(&mut service, east);
+        drop(service);
+        assert!(cache.entries.borrow().is_empty());
+        assert_eq!(ls_program::registered_programs(), 0);
     }
 }

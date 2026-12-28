@@ -168,3 +168,39 @@ test("open roots share ambient declarations after config removal and drop closed
     assert.deepEqual(await references(), []);
     assert.deepEqual(await service.request("workspace/symbol", { query: "chosen" }), []);
 });
+
+test("a case-insensitive caller keeps its file URI when its config is removed", async t => {
+    const config = "/preview/tsconfig.json";
+    const path = "/preview/UsePage.ts";
+    const service = await createLanguageService({ cwd: "/repo", caseInsensitive: true, files: {
+        [palette]: source,
+        "/palette/tsconfig.json": "{}",
+        [path]: caller,
+        [config]: "{}",
+    } });
+    t.after(() => service.dispose());
+    const target = { textDocument: document(palette), position: range(source).start };
+    const uri = document(path).uri;
+    const check = async () => {
+        const references = await service.request("textDocument/references", {
+            ...target, context: { includeDeclaration: false },
+        });
+        assert.deepEqual(references, [{ uri, range: range(caller) }]);
+        const newName = "quantity";
+        const edit = await service.request("textDocument/rename", { ...target, newName });
+        assert.deepEqual(edit.changes, {
+            [document(palette).uri]: [{ range: range(source), newText: newName }],
+            [uri]: [{ range: range(caller), newText: newName }],
+        });
+        const symbols = await service.request("workspace/symbol", { query: "chosen" });
+        assert.deepEqual(symbols.map(item => item.location.uri), [uri]);
+    };
+    await service.updateFiles({}, { openFiles: [palette, path] });
+    await check();
+    await service.deleteFiles([config.toUpperCase()]);
+    await check();
+    await service.updateFiles({ [path.toUpperCase()]: caller + "\n" }, {
+        openFiles: [palette, path.toLowerCase(), path.toUpperCase()],
+    });
+    await check();
+});

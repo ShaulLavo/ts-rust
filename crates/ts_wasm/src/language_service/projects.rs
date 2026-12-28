@@ -33,6 +33,19 @@ fn key(name: &str) -> String {
     tspath::get_canonical_file_name(name, HostFs::new().use_case_sensitive_file_names())
 }
 
+// Recover the file map's spelling for an inferred root without following
+// a link to a different file. The folded name is only a membership key.
+fn open_root(fs: &HostFs, file: String) -> String {
+    if fs.use_case_sensitive_file_names() {
+        return file;
+    }
+    let spelling = fs.realpath(&file);
+    if key(&spelling) == file {
+        return spelling;
+    }
+    file
+}
+
 impl Projects {
     pub(super) fn set_open(&mut self, files: &[String]) {
         self.open = files.iter().map(|path| key(path)).collect();
@@ -179,7 +192,7 @@ impl Projects {
                 continue;
             }
             match self.select_open(&file, cwd, cache, lines) {
-                Ok(Project::Open) => args.push(file),
+                Ok(Project::Open) => args.push(open_root(&fs, file)),
                 Ok(_) | Err(ServiceError::Configuration { .. }) => (),
                 Err(error) => return Err(error),
             }

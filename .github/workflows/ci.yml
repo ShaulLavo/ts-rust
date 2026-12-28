@@ -141,6 +141,10 @@ jobs:
           cargo test --release --locked --workspace --no-run
           cargo test --release --locked -p ts_goport --test go_baselines --no-run
       - name: Unit and integration tests
+        # The emit-pool fixtures require workers even when all four CPUs
+        # would normally be reserved for the type checkers.
+        env:
+          GOPORT_EMIT_THREADS: 2
         run: cargo test --release --locked --workspace --no-fail-fast
       # go_baselines has `test = false`, so --workspace skips it. TestLocal (about 12,700 compiler
       # cases) runs in 4 shards in goport-tests.sh, in the revision pipeline; the rest of the default

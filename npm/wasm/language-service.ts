@@ -1,5 +1,5 @@
 import type { LanguageService, LanguageServiceOptions } from "./core.js";
-import { fileEntries, type FileUpdates } from "./file-map.js";
+import { filePaths, type FileUpdates } from "./file-map.js";
 import { Action, type ServiceError } from "./service-protocol.js";
 
 const encoder = new TextEncoder();
@@ -92,16 +92,15 @@ export async function startService(
         request(method, params = {}) {
             return enqueue(() => call({ action: Action.request, method, params }));
         },
-        async updateFiles(changes) {
-            const entries = fileEntries(changes);
+        async updateFiles(changes, metadata) {
+            const update = files.prepare(changes, metadata);
             return enqueue(async () => {
-                await call({ action: Action.invalidate });
-                for (const [path, text] of entries) files.set(path, text);
+                await call({ action: Action.invalidate, openFiles: update.openFiles });
+                update.apply();
             });
         },
         async deleteFiles(paths) {
-            const owned = Array.from(paths);
-            if (owned.some(path => typeof path !== "string" || !path.startsWith("/"))) throw new TypeError("file paths must be absolute");
+            const owned = filePaths(paths);
             return enqueue(async () => {
                 await call({ action: Action.invalidate });
                 for (const path of owned) files.delete(path);

@@ -1,7 +1,7 @@
 import type { Diagnostic, LanguageService, LanguageServiceOptions, WasmModule } from "./core.js";
 
 export type { Diagnostic, HostFileSystem, MemoryFileSystem, Position, RunOptions, WasmModule } from "./core.js";
-export type { LanguageService, LanguageServiceOptions } from "./core.js";
+export type { FileUpdateOptions, LanguageService, LanguageServiceOptions } from "./core.js";
 export { memoryFileSystem, runTsc, runTscAsync } from "./core.js";
 
 /**

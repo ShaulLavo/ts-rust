@@ -1,0 +1,82 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadModule } from "../node.js";
+import { createLanguageService } from "../core.js";
+
+const east = "/east/src/page.ts";
+const west = "/west/src/page.ts";
+const strict = '{"compilerOptions":{"strict":true},"include":["src/**/*.ts"]}';
+const loose = '{"compilerOptions":{"strict":false},"include":["src/**/*.ts"]}';
+const implicit = "export function price(input) {return input}";
+const excluded = "/east/excluded.ts";
+const source = 'export const value: number = "changed"';
+const files = {
+    "/east/tsconfig.json": loose,
+    "/west/tsconfig.json": strict,
+    [east]: implicit,
+    [west]: implicit,
+    [excluded]: source,
+};
+
+async function workspace(t, options = {}) {
+    const module = await loadModule();
+    const service = await createLanguageService(module, { cwd: "/repo", files, ...options });
+    t.after(() => service.dispose());
+    return service;
+}
+
+async function codes(service, path) {
+    const response = await service.request("textDocument/diagnostic", {
+        textDocument: { uri: "file://" + path },
+    });
+    return response.items.filter(item => item.severity === 1).map(item => item.code);
+}
+
+test("sibling configs follow the requested document outside the starting directory", async t => {
+    const service = await workspace(t);
+    assert.deepEqual(await codes(service, east), []);
+    assert.deepEqual(await codes(service, west), [7006]);
+    assert.deepEqual(await codes(service, east), []);
+    await service.updateFiles({ "/east/tsconfig.json": strict });
+    assert.deepEqual(await codes(service, east), [7006]);
+    await service.updateFiles({ [west]: source });
+    assert.deepEqual(await codes(service, west), [2322]);
+    assert.deepEqual(await codes(service, east), [7006]);
+});
+
+test("nested configs take precedence and recover after a malformed update", async t => {
+    const config = "/east/src/tsconfig.json";
+    const service = await workspace(t);
+    assert.deepEqual(await codes(service, east), []);
+    await service.updateFiles({ [config]: '{"compilerOptions":{"strict":true}}' });
+    assert.deepEqual(await codes(service, east), [7006]);
+    await service.updateFiles({ [config]: "{" });
+    await assert.rejects(codes(service, east), error => !!error.data?.diagnostics?.length);
+    assert.deepEqual(await codes(service, west), [7006]);
+    await service.deleteFiles([config]);
+    assert.deepEqual(await codes(service, east), []);
+});
+
+test("opening an excluded source can change its project without a text edit", async t => {
+    const service = await workspace(t);
+    const outside = error => error.data?.outsideProject === true;
+    await assert.rejects(codes(service, excluded), outside);
+    await service.updateFiles({}, { openFiles: [excluded] });
+    assert.deepEqual(await codes(service, excluded), [2322]);
+    await service.updateFiles({ [east]: source });
+    assert.deepEqual(await codes(service, excluded), [2322]);
+    await service.updateFiles({}, { openFiles: [] });
+    await assert.rejects(codes(service, excluded), outside);
+});
+
+test("open files cannot expand an explicit root list", async t => {
+    const service = await workspace(t, { args: [east] });
+    await service.updateFiles({}, { openFiles: [excluded] });
+    await assert.rejects(codes(service, excluded), /not part of the program/);
+});
+
+test("unconfigured files can be queried outside the initial directory", async t => {
+    const service = await workspace(t, { files: { [east]: source, [west]: source } });
+    assert.deepEqual(await codes(service, east), [2322]);
+    assert.deepEqual(await codes(service, west), [2322]);
+});

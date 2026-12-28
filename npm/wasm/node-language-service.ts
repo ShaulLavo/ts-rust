@@ -76,8 +76,8 @@ export async function createWorkerLanguageService(
     }
     return {
         request: (method, params = {}) => request({ method: Method.request, args: [method, params] }),
-        async updateFiles(files) {
-            await request({ method: Method.updateFiles, args: [new Map(fileEntries(files))] });
+        async updateFiles(files, metadata) {
+            await request({ method: Method.updateFiles, args: [new Map(fileEntries(files)), metadata] });
         },
         async deleteFiles(paths) {
             await request({ method: Method.deleteFiles, args: [Array.from(paths)] });

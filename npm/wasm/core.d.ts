@@ -124,7 +124,7 @@ export function runTscAsync(
 export interface LanguageServiceOptions {
     /** In-memory project files, keyed by absolute paths. Copied on creation. */
     files?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
-    /** Compiler arguments with roots or `-p`. Omit to discover a workspace config from cwd. */
+    /** Compiler arguments with roots or `-p`. Omit to discover the nearest config for each document. */
     args?: readonly string[];
     /** Absolute workspace directory. Defaults to `/`. */
     cwd?: string;
@@ -135,11 +135,19 @@ export interface LanguageServiceOptions {
     capabilities?: unknown;
 }
 
+/** Each field replaces a complete set. Omit it to keep the current set, or pass an empty set to clear it. */
+export interface FileUpdateOptions {
+    /** Absolute paths of open documents, including documents outside a configured project. */
+    openFiles?: readonly string[];
+    /** Absolute link paths to final source paths. A link resolves only while both files have text. */
+    canonicalPaths?: Readonly<Record<string, string>>;
+}
+
 export interface LanguageService {
     /** Requests use LSP method names and parameter/result shapes, with UTF-16 positions. */
     request(method: string, params?: unknown): Promise<unknown>;
-    /** Adds or replaces project files. The next request rebuilds the program. */
-    updateFiles(files: ReadonlyMap<string, string> | Readonly<Record<string, string>>): Promise<void>;
+    /** Adds or replaces files and updates project membership and links, even when no text changes. */
+    updateFiles(files: NonNullable<LanguageServiceOptions["files"]>, options?: FileUpdateOptions): Promise<void>;
     deleteFiles(paths: readonly string[]): Promise<void>;
     /** Releases the project. Repeated disposal is safe. */
     dispose(): Promise<void>;

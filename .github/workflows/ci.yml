@@ -66,7 +66,7 @@ jobs:
         runner:
           - ubuntu-24.04
           - ubuntu-24.04-arm
-          - macos-26
+          - macos-26-intel
           - windows-2025
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
@@ -181,13 +181,12 @@ jobs:
             go build -trimpath -ldflags "-X $(go list ./internal/core).version=$npm" -o "$RUNNER_TEMP/go/tsc.exe" ./cmd/tsc)
           cargo build --release --locked -p ts_goport --bin tsgo
           scripts/goport/win-go-compare.sh target/release/tsgo.exe "$RUNNER_TEMP/go/tsc.exe" "$RUNNER_TEMP/win-go"
-      # Intel Macs: the release ships an x86_64-apple-darwin tsc (release.yml builds it on an arm64
-      # Mac). A cross check of the tsc here finds compile errors in its cfg paths on each PR.
-      - name: Check x86_64-apple-darwin
+      # Run the suite on Intel and check the Apple Silicon target on the same Mac.
+      - name: Check aarch64-apple-darwin
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
-          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-apple-darwin
-          cargo check --locked -p ts_goport --bin tsgo --target x86_64-apple-darwin
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-darwin
+          cargo check --locked -p ts_goport --bin tsgo --target aarch64-apple-darwin
 
   wasm:
     name: wasm

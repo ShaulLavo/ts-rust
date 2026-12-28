@@ -141,8 +141,26 @@ impl Projects {
 
     // Inferred programs have no stable config path. Re-select their sources
     // against the latest configs and open set when searching the workspace.
-    pub(super) fn take_symbol_files(&mut self) -> BTreeSet<String> {
-        std::mem::take(&mut self.symbol_files)
+    pub(super) fn refresh_symbol_files(
+        &mut self,
+        cwd: &str,
+        args: &[String],
+        cache: &Rc<ParseCache>,
+        lines: &LineMaps,
+    ) -> Result<(), ServiceError> {
+        let fs = HostFs::new();
+        self.symbol_files.retain(|file| fs.file_exists(file));
+        for file in self.symbol_files.clone() {
+            match self.for_file(&file, cwd, args, cache, lines) {
+                Ok(Project::Inferred(_) | Project::Open(_))
+                | Err(ServiceError::Configuration { .. }) => {}
+                Ok(_) => {
+                    self.symbol_files.remove(&file);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn get(&self, project: &Project) -> &ls::LanguageService {

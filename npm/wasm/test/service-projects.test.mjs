@@ -115,3 +115,19 @@ test("an excluded open file keeps one symbol across spelling and text changes un
     await service.updateFiles({}, { openFiles: [] });
     assert.deepEqual(await symbols(service, "Square"), []);
 });
+
+test("a malformed sibling config does not discard other symbol searches or prevent recovery", async t => {
+    const config = "/east/tsconfig.json";
+    const service = await workspace(t, { files: {
+        [east]: "export class Circle {}",
+        [west]: "export class Square {}",
+    } });
+    assert.deepEqual(await codes(service, east), []);
+    assert.deepEqual(await codes(service, west), []);
+    await service.updateFiles({ [config]: "{" });
+    assert.deepEqual(await symbols(service, "Square"), ["Square"]);
+    await assert.rejects(codes(service, east), error => !!error.data?.diagnostics?.length);
+    await service.updateFiles({ [config]: strict, [east]: "export class Triangle {}" });
+    assert.deepEqual(await symbols(service, "Triangle"), ["Triangle"]);
+    assert.deepEqual(await symbols(service, "Square"), ["Square"]);
+});

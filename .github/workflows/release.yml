@@ -55,6 +55,8 @@ env:
 
 jobs:
   version:
+    # The fork publishes the Wasm service separately. Native npm releases belong upstream.
+    if: github.repository == 'pingdotgg/ts-rust'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}

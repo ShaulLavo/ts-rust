@@ -4,16 +4,27 @@ The ts-rust TypeScript compiler (`crates/ts_goport`, a Rust port of typescript-g
 WebAssembly module. It type-checks and emits like the native `tsc-rs`, in Node, Deno, Bun and
 browsers. The package is not on npm: build it from this repository.
 
-The module has 2.3 MB, 0.99 MB with gzip and 0.86 MB with brotli. The one of Go
-(`@typescript/typescript-wasip1-wasm` 7.2.0-dev.20261208.1, upstream calls it experimental) has
-53.6 MB, 13.4 MB with gzip and 9.7 MB with brotli. It is for WASI hosts, and it also has
-the language server and the messages in 13 languages, which this module does not have.
+The compiler-only module is 2.3 MB, 0.99 MB with gzip and 0.86 MB with Brotli. The experimental Go
+module (`@typescript/typescript-wasip1-wasm` 7.2.0-dev.20261208.1) is 53.6 MB, 13.4 MB with gzip
+and 9.7 MB with Brotli. It targets WASI hosts and includes the language server and messages in
+13 languages. This package offers a separate build with an editor service.
 
 ## Build
 
+Run either build from the repository root with rustup, Node 22.13 or later, curl and patch.
+Both write `npm/wasm/ts_rust.wasm` and generate the JavaScript for the service wrappers.
+The default build includes the compiler alone.
+
 ```sh
-scripts/wasm/build.sh          # writes npm/wasm/ts_rust.wasm (needs rustup, Node, curl and patch)
-cd npm/wasm && npm test
+scripts/wasm/build.sh
+node --test npm/wasm/test/tsc.test.mjs
+```
+
+For the compiler and editor service together, run the full test suite after building.
+
+```sh
+WASM_LSP=1 scripts/wasm/build.sh
+(cd npm/wasm && npm test)
 ```
 
 The script gets the tools that it is pinned to: Rust 1.100.1 through rustup, and binaryen 134 as a
@@ -76,6 +87,62 @@ on a very long expression: see [The stack](#the-stack).
 `runTsc` (on the calling thread) and `runTscAsync` (a promise) from `ts-rust-wasm/core` take any
 `HostFileSystem` and a compiled module, for hosts that keep files elsewhere.
 
+## Editor language service
+
+Build with `WASM_LSP=1` to use `createLanguageService`. Each service owns a WebAssembly instance
+and an in-memory copy of its project. It reads only the project files you supply and accepts
+LSP requests directly, without a native server or file watchers.
+
+```js
+import { createLanguageService } from "ts-rust-wasm";
+
+const service = await createLanguageService({
+    cwd: "/app",
+    files: {
+        "/app/tsconfig.json": '{ "compilerOptions": { "strict": true }, "files": ["index.ts"] }',
+        "/app/index.ts": "export const answer = 42;",
+    },
+});
+try {
+    const textDocument = { uri: "file:///app/index.ts" };
+    const position = { line: 0, character: 14 };
+    console.log(await service.request("textDocument/hover", { textDocument, position }));
+    await service.updateFiles({ "/app/index.ts": 'export const answer = "forty-two";' });
+    console.log(await service.request("textDocument/hover", { textDocument, position }));
+} finally {
+    await service.dispose();
+}
+```
+
+With no `args`, the service looks for `tsconfig.json` or `jsconfig.json` in `cwd` and its parents.
+Without a config it includes TypeScript and JavaScript sources under `cwd`. To select a project
+explicitly, pass `args: ["-p", "/app"]` or compiler arguments with root file names.
+Use absolute paths for `files` and `cwd`, `file://` URIs for documents and UTF-16 positions.
+Pass the client's LSP `capabilities` to select response shapes and the semantic token legend.
+
+`updateFiles` takes a map or record of paths to text. `deleteFiles` takes an array of paths.
+Calls run in order. The first request after a change rebuilds the program with the new imports
+and configuration, reusing unchanged parsed files. Request errors carry JSON-RPC codes.
+For a configuration error, read `error.data.diagnostics`, update the config and retry. A Wasm trap
+ends the service and rejects queued requests. Create a fresh instance to continue.
+
+The service supports these `textDocument/` methods.
+
+- `hover`, `completion`, `signatureHelp`
+- `definition`, `typeDefinition`, `implementation`, `references`, `rename`, `documentHighlight`
+- `diagnostic`, `documentSymbol`, `codeAction`, `formatting`, `rangeFormatting`
+- `semanticTokens/full`, `semanticTokens/range`
+
+Auto-import completions and resolution of completion items and code actions are unavailable.
+
+Use a module worker in browsers, as in [examples/language-service/](examples/language-service/).
+A worker uses JSPI where available unless you pass `jspi: false`. Node gives each service a
+worker with a 256 MB stack, adjustable through `stackSizeMb`. Bun and the `ts-rust-wasm/core`
+entry run on the calling thread. The core entry takes a compiled module as its first argument.
+The package entry accepts a `wasm` option with a module, bytes, a response or a URL.
+An explicit service source leaves the browser's cached compiler module in place.
+Node also accepts file URLs.
+
 ## How it works
 
 - `crates/ts_wasm` is the module: `tsc` from `ts_goport` for `wasm32-wasip1`. The `wasm` cargo profile
@@ -96,7 +163,7 @@ on a very long expression: see [The stack](#the-stack).
   no `node:wasi`.
 - wasm has one thread. The checkers run their jobs on the calling thread
   (`program.rs` `send_thread_job`), as Go's `--singleThreaded` runs its work groups inline.
-- Each run uses a new instance of the compiled module, because the compiler keeps one program per
+- Each `tsc` run uses a new instance of the compiled module, because the compiler keeps one program per
   process. The module is compiled once. Memory goes back when a run ends.
 - A module can use up to 4 GiB of memory. A run that needs more ends with exit code 2 and the line
   `error: out of memory` on stderr. A project that needs more than 2 GiB works in Node, Deno, Bun,

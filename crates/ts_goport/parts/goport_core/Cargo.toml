@@ -44,6 +44,7 @@ flate2 = "=1.1.10"
 noembed = ["goport_util/noembed"]
 stress = ["goport_cell/stress"]
 host-fs = ["goport_util/host-fs"]
+wasm-language-service = []
 
 [lints]
 workspace = true

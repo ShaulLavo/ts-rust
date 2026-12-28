@@ -1,6 +1,7 @@
-import type { Diagnostic, WasmModule } from "./core.js";
+import type { Diagnostic, LanguageService, LanguageServiceOptions, WasmModule } from "./core.js";
 
 export type { Diagnostic, HostFileSystem, MemoryFileSystem, Position, RunOptions, WasmModule } from "./core.js";
+export type { LanguageService, LanguageServiceOptions } from "./core.js";
 export { memoryFileSystem, runTsc, runTscAsync } from "./core.js";
 
 /**
@@ -45,5 +46,8 @@ export interface TscResult {
 /** Runs `tsc` with `args`. */
 export function tsc(args: string[], options?: TscOptions): Promise<TscResult>;
 
-/** The compiled module. The browser entry takes where to load it from. */
+/** The compiled module. Node accepts file URLs as well as browser sources. */
 export function loadModule(source?: TscOptions["wasm"]): Promise<WasmModule>;
+
+/** Creates an editor service. Node owns a worker with `stackSizeMb`. Use a worker in browsers. */
+export function createLanguageService(options?: LanguageServiceOptions & Pick<TscOptions, "wasm" | "stackSizeMb">): Promise<LanguageService>;

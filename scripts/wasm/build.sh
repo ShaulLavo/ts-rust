@@ -6,6 +6,7 @@
 # usage: scripts/wasm/build.sh [out.wasm]   (default npm/wasm/ts_rust.wasm)
 # env:   WASM_PROFILE    cargo profile (default wasm; release for a fast build)
 #        WASM_RUSTFLAGS  added to RUSTFLAGS (default none)
+#        WASM_LSP        set to 1 for the persistent editor service
 #        WASM_OPT        wasm-opt flags (default: see `opt` below);
 #                        "none" skips wasm-opt and the function order, and
 #                        the module keeps its function names
@@ -33,6 +34,9 @@ fi
 
 rustflags="${WASM_RUSTFLAGS:-}"
 cargo_args=(--profile "$profile" -p ts_wasm --lib)
+if [[ ${WASM_LSP:-0} == 1 ]]; then
+  cargo_args+=(--features language-service)
+fi
 # The link keeps the function names: the check for compiler_builtins needs
 # them. Only the final crate gets the flag: a profile change would change
 # every crate's hash, so every symbol name and some of the code.
@@ -206,6 +210,7 @@ for remap in "${remaps[@]}"; do
 done
 
 # The licenses of the package (`files` in npm/wasm/package.json).
+node "$repo/npm/wasm/emit-service.mjs"
 cp "$repo/LICENSE" "$repo/npm/wasm/LICENSE"
 (cd "$repo" && tail -n +1 NOTICE.md licenses/*.txt) > "$repo/npm/wasm/NOTICE.txt"
 

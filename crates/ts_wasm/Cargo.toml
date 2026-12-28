@@ -14,6 +14,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ts_goport = { path = "../ts_goport", features = ["host-fs"] }
+serde = { version = "=1.0.228", features = ["derive"], optional = true }
+serde_json = { version = "=1.0.150", optional = true }
+
+[features]
+language-service = ["dep:serde", "dep:serde_json", "ts_goport/wasm-language-service"]
 
 # Not the workspace lints: this crate is the wasm ABI, and its exports need
 # `#[unsafe(no_mangle)]` and its imports an `unsafe extern` block. All other

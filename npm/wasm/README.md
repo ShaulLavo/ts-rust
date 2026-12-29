@@ -114,9 +114,10 @@ try {
 }
 ```
 
-With no `args`, the service looks for `tsconfig.json` or `jsconfig.json` in `cwd` and its parents.
-Without a config it includes TypeScript and JavaScript sources under `cwd`. To select a project
-explicitly, pass `args: ["-p", "/app"]` or compiler arguments with root file names.
+With no `args`, the service looks for `tsconfig.json` or `jsconfig.json` starting at the requested
+file's directory. Sibling projects can have different options. Files with no config use an inferred
+project under `cwd`, or the virtual root for files outside that directory. To fix the selection to
+one project, pass `args: ["-p", "/app"]` or compiler arguments with root file names.
 Use absolute paths for `files` and `cwd`, `file://` URIs for documents and UTF-16 positions.
 Pass the client's LSP `capabilities` to select response shapes and the semantic token legend.
 
@@ -126,14 +127,32 @@ and configuration, reusing unchanged parsed files. Request errors carry JSON-RPC
 For a configuration error, read `error.data.diagnostics`, update the config and retry. A Wasm trap
 ends the service and rejects queued requests. Create a fresh instance to continue.
 
+The optional second argument to `updateFiles` describes the files the editor has open and links
+between supplied paths. Each field replaces its previous contents. Omit a field to keep it or
+pass an empty array or object to clear it. You can change membership without changing any text.
+
+```js
+await service.updateFiles({}, {
+    openFiles: ["/app/index.ts"],
+    canonicalPaths: { "/app/node_modules/lib/index.ts": "/packages/lib/index.ts" },
+});
+```
+
+Both paths of a link need a file in the map. The compiler uses the link in realpath lookups.
+An open document outside its nearest config gets an inferred project unless the service has
+explicit roots. A request outside the selected program returns an error with
+`data.outsideProject` set to true.
+
 The service supports these `textDocument/` methods.
 
 - `hover`, `completion`, `signatureHelp`
-- `definition`, `typeDefinition`, `implementation`, `references`, `rename`, `documentHighlight`
-- `diagnostic`, `documentSymbol`, `codeAction`, `formatting`, `rangeFormatting`
+- `definition`, `typeDefinition`, `implementation`, `references`, `prepareRename`, `rename`, `documentHighlight`
+- `diagnostic`, `documentSymbol`, `codeAction`, `formatting`, `rangeFormatting`, `onTypeFormatting`
 - `semanticTokens/full`, `semanticTokens/range`
 
-Auto-import completions and resolution of completion items and code actions are unavailable.
+Use `completionItem/resolve` to request details for a returned completion. `workspace/symbol`
+searches loaded programs. References and rename can miss callers in other projects. Auto-import
+completions and deferred code actions are unavailable.
 
 Use a module worker in browsers, as in [examples/language-service/](examples/language-service/).
 A worker uses JSPI where available unless you pass `jspi: false`. Node gives each service a

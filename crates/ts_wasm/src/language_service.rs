@@ -11,10 +11,10 @@ use ts_goport::ast::{FileText, source_file_file_name, source_file_text};
 use ts_goport::core::Diagnostic;
 use ts_goport::execute::tsc::{System, new_os_system};
 use ts_goport::frontend::compiler::{self, ProgramOptions};
-use ts_goport::frontend::json::{MarshalerTo, UnmarshalerFrom, json_marshal, json_unmarshal};
+use ts_goport::frontend::json::json_marshal;
 use ts_goport::frontend::tsoptions::ParsedCommandLine;
 use ts_goport::frontend::vfs::{Fs, OsOverride, install_os_override};
-use ts_goport::gostd::{Context, GoError, context};
+use ts_goport::gostd::{Context, context};
 use ts_goport::jsonrpc::{
     CODE_INTERNAL_ERROR, CODE_INVALID_PARAMS, CODE_METHOD_NOT_FOUND, CODE_PARSE_ERROR,
 };
@@ -32,6 +32,8 @@ enum ServiceError {
     InvalidParams(String),
     MethodNotFound(String),
     Internal(String),
+    RequestFailed(String),
+    OutsideProject,
     Configuration { message: String, diagnostics: Value },
 }
 
@@ -54,6 +56,14 @@ impl ServiceError {
                 CODE_METHOD_NOT_FOUND,
                 format!("unsupported language service method: {method}"),
                 Value::Null,
+            ),
+            Self::RequestFailed(message) => {
+                (lsproto::ErrorCode::REQUEST_FAILED.0, message, Value::Null)
+            }
+            Self::OutsideProject => (
+                CODE_INVALID_PARAMS,
+                "document is not part of the program".into(),
+                serde_json::json!({"outsideProject":true}),
             ),
             Self::Internal(message) => (CODE_INTERNAL_ERROR, message, Value::Null),
             Self::Configuration {
@@ -92,41 +102,11 @@ fn check_config(diagnostics: &[Diagnostic]) -> Result<(), ServiceError> {
     })
 }
 
-#[derive(Clone, Copy, serde::Deserialize)]
-enum Method {
-    #[serde(rename = "textDocument/hover")]
-    Hover,
-    #[serde(rename = "textDocument/completion")]
-    Completion,
-    #[serde(rename = "textDocument/definition")]
-    Definition,
-    #[serde(rename = "textDocument/typeDefinition")]
-    TypeDefinition,
-    #[serde(rename = "textDocument/references")]
-    References,
-    #[serde(rename = "textDocument/rename")]
-    Rename,
-    #[serde(rename = "textDocument/implementation")]
-    Implementation,
-    #[serde(rename = "textDocument/documentHighlight")]
-    DocumentHighlight,
-    #[serde(rename = "textDocument/diagnostic")]
-    Diagnostic,
-    #[serde(rename = "textDocument/signatureHelp")]
-    SignatureHelp,
-    #[serde(rename = "textDocument/documentSymbol")]
-    DocumentSymbol,
-    #[serde(rename = "textDocument/codeAction")]
-    CodeAction,
-    #[serde(rename = "textDocument/formatting")]
-    Formatting,
-    #[serde(rename = "textDocument/rangeFormatting")]
-    RangeFormatting,
-    #[serde(rename = "textDocument/semanticTokens/full")]
-    SemanticTokensFull,
-    #[serde(rename = "textDocument/semanticTokens/range")]
-    SemanticTokensRange,
-}
+mod navigation;
+mod projects;
+mod requests;
+use projects::{Project, Projects};
+use requests::{Method, decode, dispatch};
 
 type LineMaps = Rc<RefCell<HashMap<String, Rc<lsconv::LSPLineMap>>>>;
 
@@ -134,8 +114,7 @@ pub struct Service {
     cwd: String,
     args: Vec<String>,
     context: Context,
-    language: Option<ls::LanguageService>,
-    previous_program: Option<Rc<compiler::NewProgram>>,
+    projects: Projects,
     parse_cache: Rc<ParseCache>,
     line_maps: LineMaps,
 }
@@ -171,60 +150,76 @@ impl Service {
             cwd: cwd.into(),
             args,
             context,
-            language: None,
-            previous_program: None,
+            projects: Projects::default(),
             parse_cache: project::new_parse_cache(project::RefCountCacheOptions::default()),
             line_maps: Rc::default(),
         })
     }
 
-    fn invalidate(&mut self) {
+    fn invalidate(&mut self, request: &Value) -> Result<(), ServiceError> {
+        if let Some(open) = request.get("openFiles") {
+            let files: Vec<String> =
+                serde_json::from_value(open.clone()).map_err(|error| error.to_string())?;
+            self.projects.set_open(&files);
+        }
         self.line_maps.borrow_mut().clear();
-        let Some(language) = self.language.take() else {
-            return;
-        };
-        let program = language.program.clone();
-        drop(language);
-        // Keep unchanged parses leased until the replacement program acquires them.
-        self.previous_program = Some(program);
+        self.projects.invalidate();
+        Ok(())
     }
 
-    fn language(&mut self) -> Result<&ls::LanguageService, ServiceError> {
-        if self.language.is_none() {
-            self.language = Some(build_language(
-                &self.cwd,
-                &self.args,
-                &self.parse_cache,
-                self.line_maps.clone(),
-            )?);
-            if let Some(program) = self.previous_program.take() {
-                ls_program::release_program(&program);
-            }
+    fn prepare(&mut self, file: &str) -> Result<Project, ServiceError> {
+        self.projects.for_file(
+            file,
+            &self.cwd,
+            &self.args,
+            &self.parse_cache,
+            &self.line_maps,
+        )
+    }
+
+    fn symbols(&mut self, params: &Value) -> Result<String, ServiceError> {
+        let fs = host::HostFs::new();
+        if self.projects.is_empty() && (!self.args.is_empty() || fs.directory_exists(&self.cwd)) {
+            self.prepare("")?;
         }
-        self.language
-            .as_ref()
-            .ok_or_else(|| ServiceError::Internal("language service is unavailable".into()))
+        self.projects.symbols(&self.context, params)
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<String, ServiceError> {
         let method: Method = serde_json::from_value(Value::String(method.into()))
             .map_err(|_| ServiceError::MethodNotFound(method.into()))?;
-        let mut params = params.clone();
-        let context = self.context.clone();
-        let line_maps = self.line_maps.clone();
-        let language = self.language()?;
-        let _guard = language.enter_program();
-        normalize_document(language, &line_maps, &mut params)?;
-        dispatch(language, &context, method, &params)
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        self.invalidate();
-        if let Some(program) = self.previous_program.take() {
-            ls_program::release_program(&program);
+        if method.is_navigation() || matches!(method, Method::WorkspaceSymbol) {
+            self.projects.refresh_queried(
+                matches!(method, Method::WorkspaceSymbol),
+                &self.cwd,
+                &self.args,
+                &self.parse_cache,
+                &self.line_maps,
+            )?;
         }
+        if matches!(method, Method::WorkspaceSymbol) {
+            return self.symbols(params);
+        }
+        if matches!(method, Method::CompletionResolve) {
+            let path = requests::completion_file_name(params)?;
+            let project = self.prepare(&path)?;
+            let language = self.projects.get(&project);
+            let _guard = language.enter_program();
+            return dispatch(language, &self.context, method, params, std::iter::empty());
+        }
+        let file = document_name(params)?;
+        let mut params = params.clone();
+        let project = self.prepare(&file)?;
+        let language = self.projects.get(&project);
+        let _guard = language.enter_program();
+        normalize_document(language, &self.line_maps, &file, &mut params)?;
+        dispatch(
+            language,
+            &self.context,
+            method,
+            &params,
+            self.projects.navigation_projects(),
+        )
     }
 }
 
@@ -255,7 +250,7 @@ fn command(service: &mut Option<Service>, request: &Value) -> Result<String, Ser
             service
                 .as_mut()
                 .ok_or("language service is disposed")?
-                .invalidate();
+                .invalidate(request)?;
             Ok("null".into())
         }
         Some("request") => {
@@ -274,6 +269,7 @@ fn command(service: &mut Option<Service>, request: &Value) -> Result<String, Ser
 fn build_language(
     cwd: &str,
     args: &[String],
+    project: &Project,
     cache: &Rc<ParseCache>,
     line_maps: LineMaps,
 ) -> Result<ls::LanguageService, ServiceError> {
@@ -283,13 +279,18 @@ fn build_language(
     let host =
         compiler::new_compiler_host(cwd, sys.fs(), &sys.default_library_path(), None, None, None);
     let host = Rc::new(crate::editor_host::EditorHost::new(host, cache.clone()));
-    let config = match read_config(args, &host) {
+    let config = match read_config(project, args, &host) {
         Ok(config) => config,
         Err(error) => {
             compiler::CompilerHost::release(&*host);
             ts_goport::ast::release_file_version_pins();
             return Err(error);
         }
+    };
+    let name = match project {
+        Project::Explicit => cwd,
+        Project::Config(path) | Project::Inferred(path) => path,
+        Project::Open => project::INFERRED_PROJECT_NAME,
     };
     let program = ls_program::new_program(
         ProgramOptions {
@@ -298,7 +299,7 @@ fn build_language(
             use_source_of_project_reference: false,
             single_threaded: Tristate::True,
             typings_location: String::new(),
-            project_name: cwd.into(),
+            project_name: name.into(),
             create_module_resolver: None,
             skip_module_resolution: false,
         },
@@ -318,24 +319,27 @@ fn build_language(
         line_maps.borrow_mut().insert(name.into(), lines.clone());
         Some(lines)
     });
+    let project_id = ls::autoimport::ProjectID(name.into());
     let host = Rc::new(LanguageHost {
+        imports: requests::empty_imports(&project_id, fs.use_case_sensitive_file_names()),
         fs,
         converters,
         files: RefCell::default(),
     });
-    Ok(ls::new_language_service(
-        ls::autoimport::ProjectID(cwd.into()),
-        program,
-        host,
-        "",
-    ))
+    Ok(ls::new_language_service(project_id, program, host, ""))
 }
 
 fn read_config(
+    project: &Project,
     args: &[String],
     editor: &crate::editor_host::EditorHost,
 ) -> Result<ParsedCommandLine, ServiceError> {
-    let (config, errors) = crate::editor_config::EditorConfig::new(editor).read_command_line(args);
+    let reader = crate::editor_config::EditorConfig::new(editor);
+    let (config, errors) = match project {
+        Project::Explicit | Project::Open => reader.read_command_line(args),
+        Project::Config(path) => reader.read_command_line(&["--project".into(), path.clone()]),
+        Project::Inferred(directory) => reader.read_workspace(directory),
+    };
     check_config(&errors)?;
     let config =
         config.ok_or_else(|| ServiceError::Internal("missing project configuration".into()))?;
@@ -344,6 +348,7 @@ fn read_config(
 }
 
 struct LanguageHost {
+    imports: Rc<ls::autoimport::Registry>,
     fs: Rc<dyn Fs>,
     converters: Rc<lsconv::Converters>,
     files: RefCell<HashMap<String, (FileText, bool)>>,
@@ -366,15 +371,13 @@ impl ls::Host for LanguageHost {
         self.converters.clone()
     }
     fn get_preferences(&self, _: &str) -> lsutil::UserPreferences {
-        let mut preferences = lsutil::new_default_user_preferences();
-        preferences.include_completions_for_module_exports = Tristate::False;
-        preferences
+        self.imports.user_preferences.clone()
     }
     fn get_ecma_line_info(&self, _: &str) -> Option<Rc<sourcemap::lineinfo::ECMALineInfo>> {
         None
     }
     fn auto_import_registry(&self) -> Option<Rc<ls::autoimport::Registry>> {
-        None
+        Some(self.imports.clone())
     }
     fn read_directory(
         &self,
@@ -400,11 +403,7 @@ impl ls::Host for LanguageHost {
     }
 }
 
-fn normalize_document(
-    language: &ls::LanguageService,
-    line_maps: &LineMaps,
-    params: &mut Value,
-) -> Result<(), ServiceError> {
+fn document_name(params: &Value) -> Result<String, ServiceError> {
     let uri = params
         .pointer("/textDocument/uri")
         .and_then(Value::as_str)
@@ -413,10 +412,18 @@ fn normalize_document(
     if parsed.scheme != "file" || !parsed.path.starts_with('/') {
         return Err("textDocument.uri must be a file URI".into());
     }
-    let uri = lsproto::DocumentUri(uri.into());
-    let (_, file) = language.try_get_program_and_file(&uri.file_name());
+    Ok(lsproto::DocumentUri(uri.into()).file_name())
+}
+
+fn normalize_document(
+    language: &ls::LanguageService,
+    line_maps: &LineMaps,
+    file_name: &str,
+    params: &mut Value,
+) -> Result<(), ServiceError> {
+    let (_, file) = language.try_get_program_and_file(file_name);
     if file.is_nil() {
-        return Err("document is not part of the program".into());
+        return Err(ServiceError::OutsideProject);
     }
     let text = source_file_text(file);
     let name = source_file_file_name(file);
@@ -513,105 +520,4 @@ fn normalize_position(
         u64::try_from(maximum).map_err(|error| ServiceError::Internal(error.to_string()))?;
     position["character"] = Value::from(character.min(maximum));
     Ok(())
-}
-
-fn decode<T: UnmarshalerFrom + Default>(params: &Value) -> Result<T, ServiceError> {
-    let mut result = T::default();
-    json_unmarshal(params.to_string().as_bytes(), &mut result, &[])
-        .map_err(|error| error.to_string())?;
-    Ok(result)
-}
-
-fn encode<T: MarshalerTo>(result: Result<T, GoError>) -> Result<String, ServiceError> {
-    let result = result.map_err(|error| ServiceError::Internal(error.error()))?;
-    json_marshal(&result, &[]).map_err(|error| ServiceError::Internal(error.to_string()))
-}
-
-fn dispatch(
-    language: &ls::LanguageService,
-    ctx: &Context,
-    method: Method,
-    params: &Value,
-) -> Result<String, ServiceError> {
-    macro_rules! call {
-        ($params:ty, $function:ident) => {
-            encode(language.$function(ctx, &decode::<$params>(params)?))
-        };
-    }
-    match method {
-        Method::Hover => call!(lsproto::HoverParams, provide_hover),
-        Method::Completion => {
-            let p: lsproto::CompletionParams = decode(params)?;
-            encode(language.provide_completion(
-                ctx,
-                &p.text_document.uri,
-                p.position,
-                p.context.as_ref(),
-            ))
-        }
-        Method::Definition => {
-            let p: lsproto::DefinitionParams = decode(params)?;
-            encode(language.provide_definition(ctx, &p.text_document.uri, p.position))
-        }
-        Method::TypeDefinition => {
-            let p: lsproto::TypeDefinitionParams = decode(params)?;
-            encode(language.provide_type_definition(ctx, &p.text_document.uri, p.position))
-        }
-        Method::References => encode(language.provide_references(ctx, &decode(params)?, None)),
-        Method::Rename => encode(language.provide_rename(ctx, &decode(params)?, None)),
-        Method::Implementation => {
-            encode(language.provide_implementations(ctx, &decode(params)?, None))
-        }
-        Method::DocumentHighlight => {
-            let p: lsproto::DocumentHighlightParams = decode(params)?;
-            encode(language.provide_document_highlights(ctx, &p.text_document.uri, p.position))
-        }
-        Method::Diagnostic => {
-            let p: lsproto::DocumentDiagnosticParams = decode(params)?;
-            encode(language.provide_diagnostics(ctx, &p.text_document.uri))
-        }
-        Method::SignatureHelp => {
-            let p: lsproto::SignatureHelpParams = decode(params)?;
-            encode(language.provide_signature_help(
-                ctx,
-                &p.text_document.uri,
-                p.position,
-                p.context.as_ref(),
-            ))
-        }
-        Method::DocumentSymbol => {
-            let p: lsproto::DocumentSymbolParams = decode(params)?;
-            encode(language.provide_document_symbols(ctx, &p.text_document.uri))
-        }
-        Method::CodeAction => call!(lsproto::CodeActionParams, provide_code_actions),
-        Method::Formatting => {
-            let p: lsproto::DocumentFormattingParams = decode(params)?;
-            let options = p
-                .options
-                .as_ref()
-                .ok_or("formatting options are required")?;
-            encode(language.provide_format_document(ctx, &p.text_document.uri, options))
-        }
-        Method::RangeFormatting => {
-            let p: lsproto::DocumentRangeFormattingParams = decode(params)?;
-            let options = p
-                .options
-                .as_ref()
-                .ok_or("formatting options are required")?;
-            encode(language.provide_format_document_range(
-                ctx,
-                &p.text_document.uri,
-                options,
-                p.range,
-            ))
-        }
-        Method::SemanticTokensFull => {
-            let p: lsproto::SemanticTokensParams = decode(params)?;
-            encode(language.provide_semantic_tokens(ctx, &p.text_document.uri))
-        }
-        Method::SemanticTokensRange => {
-            let p: lsproto::SemanticTokensRangeParams = decode(params)?;
-            encode(language.provide_semantic_tokens_range(ctx, &p.text_document.uri, p.range))
-        }
-    }
 }

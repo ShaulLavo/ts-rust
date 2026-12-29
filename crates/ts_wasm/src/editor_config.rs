@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use ts_goport::core::Diagnostic;
+use ts_goport::diag::No_inputs_were_found_in_config_file_0_Specified_include_paths_were_1_and_exclude_paths_were_2 as NO_INPUTS;
 use ts_goport::diagnostics::Category;
 use ts_goport::flags::ScriptKind;
 use ts_goport::frontend::compiler::CompilerHost;
@@ -19,6 +20,19 @@ use crate::editor_host::EditorHost;
 const TS_CONFIG: &str = "tsconfig.json";
 const JS_CONFIG: &str = "jsconfig.json";
 
+pub(crate) fn config_for_directory(directory: &str, fs: &dyn Fs) -> Option<String> {
+    // Go: project/configfileregistrybuilder.go:674 computeConfigFileName.
+    let (path, _) = tspath::for_each_ancestor_directory(directory, |directory| {
+        let path = [TS_CONFIG, JS_CONFIG]
+            .into_iter()
+            .map(|name| tspath::combine_paths(directory, &[name]))
+            .find(|path| fs.file_exists(path));
+        let stop = path.is_some() || directory.ends_with("/node_modules");
+        (path, stop)
+    });
+    path
+}
+
 pub(crate) struct EditorConfig<'a>(&'a EditorHost);
 
 impl<'a> EditorConfig<'a> {
@@ -31,7 +45,7 @@ impl<'a> EditorConfig<'a> {
         args: &[String],
     ) -> (Option<ParsedCommandLine>, Vec<Diagnostic>) {
         if args.is_empty() {
-            return self.read_workspace();
+            return self.read_workspace(&self.get_current_directory());
         }
         let mut parsed = tsoptions::parse_command_line(args, self);
         if parsed
@@ -65,39 +79,23 @@ impl<'a> EditorConfig<'a> {
         )
     }
 
-    fn read_workspace(&self) -> (Option<ParsedCommandLine>, Vec<Diagnostic>) {
-        let cwd = tspath::normalize_path(&self.get_current_directory());
-        let fs = self.fs();
-        // Go: project/configfileregistrybuilder.go:674 computeConfigFileName.
-        // Start at the workspace directory for a service with no explicit roots.
-        let (path, _) = tspath::for_each_ancestor_directory(&cwd, |directory| {
-            let path = [TS_CONFIG, JS_CONFIG]
-                .into_iter()
-                .map(|name| tspath::combine_paths(directory, &[name]))
-                .find(|path| fs.file_exists(path));
-            let stop = path.is_some() || directory.ends_with("/node_modules");
-            (path, stop)
-        });
-        if let Some(path) = path {
-            return tsoptions::get_parsed_command_line_of_config_file(
-                &path,
-                None,
-                None,
-                self,
-                Some(&self.0.extended_configs),
-            );
-        }
+    pub(crate) fn read_workspace(&self, cwd: &str) -> (Option<ParsedCommandLine>, Vec<Diagnostic>) {
         // Let the compiler expand the default include and excludes on the
         // seeded tree, including JavaScript in a workspace without a config.
-        let config = tsoptions::parse_json_config_file_content(
+        let mut config = tsoptions::parse_json_config_file_content(
             &CompilerOptionsValue::Map(IndexMap::new()),
             self,
-            &cwd,
+            cwd,
             Some(&tsoptions::get_default_compiler_options(JS_CONFIG)),
             "",
             &[],
             None,
         );
+        // An inferred workspace can be empty. Only a real config can
+        // promise inputs that the compiler failed to find.
+        config
+            .errors
+            .retain(|error| error.message.code() != NO_INPUTS.code());
         (Some(config), Vec::new())
     }
 

@@ -209,12 +209,12 @@ jobs:
           node --test npm/wasm/test/tsc.test.mjs
       - name: Test the language service and compiler on both Wasm profiles
         run: scripts/wasm/test-lsp.sh
-      # The wasm-only Rust tests, in Node: release_checker in crates/ts_wasm, and the WASI case
-      # probe of goport_util's osvfs.rs (#89). The probe keeps its first answer, so its second test
-      # runs alone (--ignored).
+      # Each filesystem override and the WASI case probe (#89) keep process-wide
+      # state. Run the second case in each crate in a fresh Wasm instance.
       - name: wasm unit tests
         run: |
           cargo test --locked -p ts_wasm --features language-service --target wasm32-wasip1
+          cargo test --locked -p ts_wasm --features language-service --target wasm32-wasip1 -- --ignored --nocapture
           cargo test --locked -p goport_util --lib --target wasm32-wasip1 -- osvfs::wasi_tests --nocapture
           cargo test --locked -p goport_util --lib --target wasm32-wasip1 -- osvfs::wasi_tests --ignored --nocapture
         env:

@@ -629,6 +629,8 @@ impl<'a> CrossProjectState<'a> {
     // At most `search_thread::max_in_flight()` searches run on search
     // threads at once (Go: GOMAXPROCS).
     fn run_and_wait(&self) {
+        // PORT: Wasm has no search threads. Use the existing inline search.
+        let inline_search = cfg!(target_family = "wasm") || self.search.is_none();
         let limit = search_thread::max_in_flight();
         let (sender, receiver) = chan::channel::<search_thread::ToDispatch>();
         let mut window: VecDeque<Slot<'a>> = VecDeque::new();
@@ -642,7 +644,7 @@ impl<'a> CrossProjectState<'a> {
             loop {
                 let inline = match self.wg.borrow().front() {
                     None => break,
-                    Some((item, _)) => self.search.is_none() || item.ls.is_some(),
+                    Some((item, _)) => inline_search || item.ls.is_some(),
                 };
                 if (inline && !window.is_empty()) || (!inline && in_flight >= limit) {
                     break;

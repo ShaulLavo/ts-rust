@@ -110,3 +110,21 @@ test("Node forwards open file changes independently of link changes", async t =>
     const service = await createWorker({ ...project(), caseInsensitive: true });
     await checkMembership(t, service, excluded.toUpperCase());
 });
+
+test("queued renames keep the document URI supplied at invocation", async t => {
+    const a = "/p/a.ts";
+    const b = "/p/b.ts";
+    const files = { "/p/tsconfig.json": "{}", [a]: "export const first = 1;", [b]: "export const second = 2;" };
+    const service = await createCore(await loadModule(), { cwd: "/p", files });
+    t.after(() => service.dispose());
+
+    const textDocument = { uri: uri(a) };
+    const rename = newName => service.request("textDocument/rename", {
+        textDocument, position: { line: 0, character: 14 }, newName,
+    });
+    const firstEdit = rename("newFirst");
+    textDocument.uri = uri(b);
+    const secondEdit = rename("newSecond");
+    const edits = await Promise.all([firstEdit, secondEdit]);
+    assert.deepEqual(edits.map(edit => Object.keys(edit.changes)), [[uri(a)], [uri(b)]]);
+});

@@ -42,10 +42,14 @@ export async function startService(
         files.clear();
     }
 
-    async function call(request: object) {
+    function call(request: object) {
+        return send(JSON.stringify(request));
+    }
+
+    async function send(request: string) {
         if (failure) throw failure;
         if (!exports || !invoke) throw new Error("language service is disposed");
-        const input = encoder.encode(JSON.stringify(request));
+        const input = encoder.encode(request);
         let result: { result?: unknown; error?: ServiceError };
         try {
             const ptr = exports.ts_input(input.length) >>> 0;
@@ -89,8 +93,9 @@ export async function startService(
         capabilities: options.capabilities ?? {},
     });
     return {
-        request(method, params = {}) {
-            return enqueue(() => call({ action: Action.request, method, params }));
+        async request(method, params = {}) {
+            const request = JSON.stringify({ action: Action.request, method, params });
+            return enqueue(() => send(request));
         },
         async updateFiles(changes, metadata) {
             const update = files.prepare(changes, metadata);

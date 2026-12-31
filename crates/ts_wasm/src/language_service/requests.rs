@@ -196,13 +196,47 @@ fn format_options(
     Ok(options)
 }
 
+// The formatter treats a leading U+FEFF as indentation. Keep it outside
+// any edit of the first line, including an insertion at column zero.
+fn encode_format(
+    language: &ls::LanguageService,
+    uri: &lsproto::DocumentUri,
+    mut result: Result<lsproto::TextEditsOrNull, GoError>,
+) -> Result<String, ServiceError> {
+    let Some(edits) = result.as_mut().ok().and_then(|r| r.text_edits.as_mut()) else {
+        return encode(result);
+    };
+    let start = lsproto::Position::default();
+    if !edits.iter().any(|edit| edit.range.start == start)
+        || !source_file_text(language.get_program_and_file(uri).1).starts_with('\u{feff}')
+    {
+        return encode(result);
+    }
+    edits.retain_mut(|edit| {
+        if edit.range.start != start {
+            return true;
+        }
+        edit.range.start.character = 1;
+        if edit.range.end == start {
+            edit.range.end = edit.range.start;
+        }
+        edit.range.end != edit.range.start || !edit.new_text.is_empty()
+    });
+    encode(result)
+}
+
 fn format_document(
     language: &ls::LanguageService,
     ctx: &Context,
     params: &lsproto::DocumentFormattingParams,
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
-    encode(language.provide_format_document(ctx, &params.text_document.uri, options))
+    let uri = &params.text_document.uri;
+    encode_format(
+        language,
+        uri,
+        language.provide_format_document(ctx, uri, options),
+    )
 }
 
 fn format_range(
@@ -211,12 +245,12 @@ fn format_range(
     params: &lsproto::DocumentRangeFormattingParams,
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
-    encode(language.provide_format_document_range(
-        ctx,
-        &params.text_document.uri,
-        options,
-        params.range,
-    ))
+    let uri = &params.text_document.uri;
+    encode_format(
+        language,
+        uri,
+        language.provide_format_document_range(ctx, uri, options, params.range),
+    )
 }
 
 fn format_on_type(
@@ -225,13 +259,12 @@ fn format_on_type(
     params: &lsproto::DocumentOnTypeFormattingParams,
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
-    encode(language.provide_format_document_on_type(
-        ctx,
-        &params.text_document.uri,
-        options,
-        params.position,
-        &params.ch,
-    ))
+    let uri = &params.text_document.uri;
+    encode_format(
+        language,
+        uri,
+        language.provide_format_document_on_type(ctx, uri, options, params.position, &params.ch),
+    )
 }
 
 pub(super) fn dispatch<'a>(

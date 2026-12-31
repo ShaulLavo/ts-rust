@@ -113,6 +113,16 @@ export async function verifyLanguageService(create) {
         check(applyEdits(marked, changes["file:///p/a.ts"]) === marked.replaceAll("beta", "gamma"), "rename must count the leading U+FEFF in the other file");
         check(applyEdits(caller, changes[uri]) === caller.replace("beta", "gamma"), "rename must also update the caller");
 
+        const executable = "\uFEFF#!/usr/bin/env node\nexport const count = 1;\n";
+        await service.updateFiles({ "/p/b.ts": executable });
+        const report = await service.request("textDocument/diagnostic", document);
+        check(report.items.length === 0, "a byte order mark must not hide a shebang");
+
+        const clean = "\uFEFFexport const count = 1;\n";
+        await service.updateFiles({ "/p/b.ts": clean });
+        const markEdits = await service.request("textDocument/formatting", { ...document, options: { tabSize: 2, insertSpaces: true } });
+        check(applyEdits(clean, markEdits) === clean, "formatting must preserve the leading U+FEFF");
+
         await service.updateFiles({ "/p/a.ts": source, "/p/b.ts": main });
         await service.updateFiles({ "/p/a.ts": 'export const person = { name: 42, age: 36 };\n' });
         await answers(service, "number", 0, true);

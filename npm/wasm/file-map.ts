@@ -96,7 +96,8 @@ export function serviceFiles(options: LanguageServiceOptions, memory: typeof mem
             if (names && !names.has(id)) names.set(id, path);
             // The Wasm file decoder consumes one UTF-8 signature. Supply it
             // separately so the script's own U+FEFF still occupies a column.
-            const needsSignature = text.startsWith(BOM) && scriptExtension.test(path);
+            // A shebang must stay at the start of the parser input. Code starts on the next line.
+            const needsSignature = text.startsWith(BOM) && !text.startsWith("#!", 1) && scriptExtension.test(path);
             data.files.set(id, needsSignature ? BOM + text : text);
         }
         if (next) links = next;

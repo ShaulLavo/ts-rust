@@ -338,8 +338,7 @@ fn read_config(
     let (config, errors) = match project {
         Project::Explicit | Project::Open => reader.read_command_line(args),
         Project::Config(path) => {
-            let path = projects::file_spelling(&host::HostFs::new(), path.clone());
-            reader.read_command_line(&["--project".into(), path])
+            reader.read_command_line(&["--project".into(), projects::config_path(path)])
         }
         Project::Inferred(directory) => reader.read_workspace(directory),
     };

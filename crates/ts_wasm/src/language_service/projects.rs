@@ -35,7 +35,7 @@ fn key(name: &str) -> String {
 
 // Recover the file map's spelling for compiler inputs without following
 // a link to a different file. Keep folded names for project lookups.
-pub(super) fn file_spelling(fs: &HostFs, file: String) -> String {
+fn file_spelling(fs: &HostFs, file: String) -> String {
     if fs.use_case_sensitive_file_names() {
         return file;
     }
@@ -44,6 +44,19 @@ pub(super) fn file_spelling(fs: &HostFs, file: String) -> String {
         return spelling;
     }
     file
+}
+
+// The compiler recognizes jsconfig.json defaults by the exact file name.
+// Restore the directory spelling without changing that discovery name.
+pub(super) fn config_path(path: &str) -> String {
+    let spelling = file_spelling(&HostFs::new(), path.to_owned());
+    if spelling == path {
+        return spelling;
+    }
+    tspath::combine_paths(
+        &tspath::get_directory_path(&spelling),
+        &[tspath::get_base_file_name_from_normalized(path)],
+    )
 }
 
 impl Projects {

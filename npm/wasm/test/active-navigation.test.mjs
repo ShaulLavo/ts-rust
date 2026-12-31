@@ -169,6 +169,27 @@ test("open roots share ambient declarations after config removal and drop closed
     assert.deepEqual(await service.request("workspace/symbol", { query: "chosen" }), []);
 });
 
+test("case-insensitive discovery keeps config directory spelling across rebuilds", async t => {
+    const config = "/App/tsconfig.json";
+    const declaration = "/App/Index.ts";
+    const use = "/App/Use.ts";
+    const service = await createLanguageService({ cwd: "/App", caseInsensitive: true, files: {
+        [config]: "{}",
+        [declaration]: source,
+        [use]: "import { base } from '/App/Index'; export const chosen = base;",
+    } });
+    t.after(() => service.dispose());
+    const report = await service.request("textDocument/diagnostic", { textDocument: document(use) });
+    assert.deepEqual(report.items, []);
+
+    const target = { textDocument: document(declaration), position: range(source).start };
+    const rename = () => service.request("textDocument/rename", { ...target, newName: "quantity" });
+    const expected = [document(declaration).uri, document(use).uri];
+    assert.deepEqual(Object.keys((await rename()).changes).sort(), expected);
+    await service.updateFiles({ [config.toUpperCase()]: "{ }" });
+    assert.deepEqual(Object.keys((await rename()).changes).sort(), expected);
+});
+
 test("a case-insensitive caller keeps its file URI when its config is removed", async t => {
     const config = "/preview/tsconfig.json";
     const path = "/preview/UsePage.ts";

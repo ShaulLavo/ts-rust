@@ -105,6 +105,14 @@ export async function verifyLanguageService(create) {
         await service.updateFiles(renamed);
         const renamedDiagnostics = await service.request("textDocument/diagnostic", document);
         check(renamedDiagnostics.items.length === 1 && renamedDiagnostics.items[0].code === 2322, "applied rename must preserve the existing type error without adding errors");
+
+        const marked = "\uFEFFexport const beta = 12; beta;";
+        const caller = 'import * as api from "./a"; export const copy = api.beta;';
+        await service.updateFiles({ "/p/a.ts": marked, "/p/b.ts": caller });
+        const { changes } = await service.request("textDocument/rename", { ...params(caller, "beta", 1), newName: "gamma" });
+        check(applyEdits(marked, changes["file:///p/a.ts"]) === marked.replaceAll("beta", "gamma"), "rename must count the leading U+FEFF in the other file");
+        check(applyEdits(caller, changes[uri]) === caller.replace("beta", "gamma"), "rename must also update the caller");
+
         await service.updateFiles({ "/p/a.ts": source, "/p/b.ts": main });
         await service.updateFiles({ "/p/a.ts": 'export const person = { name: 42, age: 36 };\n' });
         await answers(service, "number", 0, true);

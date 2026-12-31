@@ -81,6 +81,9 @@ export function readDirectory(files: ReadonlyMap<string, string>, path: string, 
     return entries.size || path === "/" ? Array.from(entries.values()) : undefined;
 }
 
+const BOM = "\uFEFF";
+const scriptExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+
 export function serviceFiles(options: LanguageServiceOptions, memory: typeof memoryFileSystem) {
     const data = memory();
     const key = options.caseInsensitive ? fold : (path: string) => path;
@@ -91,7 +94,10 @@ export function serviceFiles(options: LanguageServiceOptions, memory: typeof mem
         for (const [path, text] of entries) {
             const id = key(path);
             if (names && !names.has(id)) names.set(id, path);
-            data.files.set(id, text);
+            // The Wasm file decoder consumes one UTF-8 signature. Supply it
+            // separately so the script's own U+FEFF still occupies a column.
+            const needsSignature = text.startsWith(BOM) && scriptExtension.test(path);
+            data.files.set(id, needsSignature ? BOM + text : text);
         }
         if (next) links = next;
     }

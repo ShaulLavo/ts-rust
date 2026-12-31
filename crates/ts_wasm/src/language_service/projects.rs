@@ -33,9 +33,9 @@ fn key(name: &str) -> String {
     tspath::get_canonical_file_name(name, HostFs::new().use_case_sensitive_file_names())
 }
 
-// Recover the file map's spelling for an inferred root without following
-// a link to a different file. The folded name is only a membership key.
-fn open_root(fs: &HostFs, file: String) -> String {
+// Recover the file map's spelling for compiler inputs without following
+// a link to a different file. Keep folded names for project lookups.
+fn file_spelling(fs: &HostFs, file: String) -> String {
     if fs.use_case_sensitive_file_names() {
         return file;
     }
@@ -44,6 +44,19 @@ fn open_root(fs: &HostFs, file: String) -> String {
         return spelling;
     }
     file
+}
+
+// The compiler recognizes jsconfig.json defaults by the exact file name.
+// Restore the directory spelling without changing that discovery name.
+pub(super) fn config_path(path: &str) -> String {
+    let spelling = file_spelling(&HostFs::new(), path.to_owned());
+    if spelling == path {
+        return spelling;
+    }
+    tspath::combine_paths(
+        &tspath::get_directory_path(&spelling),
+        &[tspath::get_base_file_name_from_normalized(path)],
+    )
 }
 
 impl Projects {
@@ -192,7 +205,7 @@ impl Projects {
                 continue;
             }
             match self.select_open(&file, cwd, cache, lines) {
-                Ok(Project::Open) => args.push(open_root(&fs, file)),
+                Ok(Project::Open) => args.push(file_spelling(&fs, file)),
                 Ok(_) | Err(ServiceError::Configuration { .. }) => (),
                 Err(error) => return Err(error),
             }

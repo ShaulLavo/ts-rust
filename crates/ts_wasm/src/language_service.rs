@@ -337,7 +337,9 @@ fn read_config(
     let reader = crate::editor_config::EditorConfig::new(editor);
     let (config, errors) = match project {
         Project::Explicit | Project::Open => reader.read_command_line(args),
-        Project::Config(path) => reader.read_command_line(&["--project".into(), path.clone()]),
+        Project::Config(path) => {
+            reader.read_command_line(&["--project".into(), projects::config_path(path)])
+        }
         Project::Inferred(directory) => reader.read_workspace(directory),
     };
     check_config(&errors)?;

@@ -239,6 +239,19 @@ test("case-insensitive workspace discovery respects a mixed-case config", async 
     }
 });
 
+test("mixed-case JSConfig.json retains JavaScript defaults during discovery", async t => {
+    const service = await createCoreLanguageService(await loadModule(), {
+        cwd: "/App",
+        caseInsensitive: true,
+        files: {
+            "/App/JSConfig.json": "{}",
+            "/App/a.js": '// @ts-check\n/** @type {number} */ const n = "wrong";',
+        },
+    });
+    t.after(() => service.dispose());
+    assert.deepEqual((await diagnostics(service, "/App/a.js")).map(item => item.code), [2322]);
+});
+
 test("case-insensitive edits and deletes address one source in an explicit project", async () => {
     const service = await createCoreLanguageService(await loadModule(), {
         cwd: "/p",

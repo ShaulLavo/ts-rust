@@ -14,6 +14,7 @@ use ts_goport::scanner_util::port_byte_offset;
 
 use super::ServiceError;
 use super::navigation::Navigation;
+use super::unmarked::Unmarked;
 
 #[derive(Clone, Copy, serde::Deserialize)]
 pub(super) enum Method {
@@ -196,33 +197,11 @@ fn format_options(
     Ok(options)
 }
 
-// The formatter treats a leading U+FEFF as indentation. Keep it outside
-// any edit of the first line, including an insertion at column zero.
-fn encode_format(
+fn format_settings(
     language: &ls::LanguageService,
-    uri: &lsproto::DocumentUri,
-    mut result: Result<lsproto::TextEditsOrNull, GoError>,
-) -> Result<String, ServiceError> {
-    let Some(edits) = result.as_mut().ok().and_then(|r| r.text_edits.as_mut()) else {
-        return encode(result);
-    };
-    let start = lsproto::Position::default();
-    if !edits.iter().any(|edit| edit.range.start == start)
-        || !source_file_text(language.get_program_and_file(uri).1).starts_with('\u{feff}')
-    {
-        return encode(result);
-    }
-    edits.retain_mut(|edit| {
-        if edit.range.start != start {
-            return true;
-        }
-        edit.range.start.character = 1;
-        if edit.range.end == start {
-            edit.range.end = edit.range.start;
-        }
-        edit.range.end != edit.range.start || !edit.new_text.is_empty()
-    });
-    encode(result)
+    options: &lsproto::FormattingOptions,
+) -> lsutil::FormatCodeSettings {
+    lsutil::from_ls_format_options(&language.format_options(), options)
 }
 
 fn format_document(
@@ -232,11 +211,12 @@ fn format_document(
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
     let uri = &params.text_document.uri;
-    encode_format(
-        language,
-        uri,
-        language.provide_format_document(ctx, uri, options),
-    )
+    let Some(unmarked) = Unmarked::new(language, uri) else {
+        return encode(language.provide_format_document(ctx, uri, options));
+    };
+    let settings = format_settings(language, options);
+    let changes = language.get_formatting_edits_for_document(ctx, unmarked.file.root, &settings);
+    encode(Ok(unmarked.edits(changes)))
 }
 
 fn format_range(
@@ -246,11 +226,14 @@ fn format_range(
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
     let uri = &params.text_document.uri;
-    encode_format(
-        language,
-        uri,
-        language.provide_format_document_range(ctx, uri, options, params.range),
-    )
+    let Some(unmarked) = Unmarked::new(language, uri) else {
+        return encode(language.provide_format_document_range(ctx, uri, options, params.range));
+    };
+    let settings = format_settings(language, options);
+    let range = unmarked.range(params.range);
+    let changes =
+        language.get_formatting_edits_for_range(ctx, unmarked.file.root, &settings, range);
+    encode(Ok(unmarked.edits(changes)))
 }
 
 fn format_on_type(
@@ -260,11 +243,25 @@ fn format_on_type(
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
     let uri = &params.text_document.uri;
-    encode_format(
-        language,
-        uri,
-        language.provide_format_document_on_type(ctx, uri, options, params.position, &params.ch),
-    )
+    let Some(unmarked) = Unmarked::new(language, uri) else {
+        return encode(language.provide_format_document_on_type(
+            ctx,
+            uri,
+            options,
+            params.position,
+            &params.ch,
+        ));
+    };
+    let settings = format_settings(language, options);
+    let position = unmarked.position(params.position);
+    let changes = language.get_formatting_edits_after_keystroke(
+        ctx,
+        unmarked.file.root,
+        &settings,
+        position,
+        &params.ch,
+    );
+    encode(Ok(unmarked.edits(changes)))
 }
 
 pub(super) fn dispatch<'a>(

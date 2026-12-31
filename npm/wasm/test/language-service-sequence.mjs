@@ -66,6 +66,32 @@ async function rejects(operation, description) {
     throw new Error(`${description} must reject`);
 }
 
+// The formatter must not count a leading U+FEFF as indentation, and its edits must keep it.
+async function verifyMarkedFormatting(service) {
+    const header = "/*\n * License\n */\nexport const count = 1;\n";
+    const doc = "/**\n * Doc\n */\nexport function f() {\n  return 1;\n}\n";
+    const body = "export function f() {\n  return 1;\n}\n";
+    const lines = (first, last) => ({ range: { start: { line: first, character: 0 }, end: { line: last, character: body.split("\n")[last].length } } });
+    const cases = [
+        ["header", "formatting", header, header],
+        ["JSDoc", "formatting", doc, doc],
+        ["body line", "rangeFormatting", body, body, lines(1, 1)],
+        ["body and brace", "rangeFormatting", body, body, lines(1, 2)],
+        ["semicolon", "onTypeFormatting", body, body, { position: position(body, ";", 1), ch: ";" }],
+        ["first line", "formatting", "  export const count=1;\n", "export const count = 1;\n"],
+        ["first line semicolon", "onTypeFormatting", "const a=1;\n", "const a = 1;\n", { position: { line: 0, character: 11 }, ch: ";" }],
+    ];
+    const failures = [];
+    for (const [name, method, input, expected, extra] of cases) {
+        const text = `\uFEFF${input}`;
+        await service.updateFiles({ "/p/b.ts": text });
+        const edits = await service.request(`textDocument/${method}`, { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true }, ...extra });
+        const result = applyEdits(text, edits);
+        if (result !== `\uFEFF${expected}`) failures.push(`${name}: ${JSON.stringify(result)}`);
+    }
+    check(failures.length === 0, `formatting after a leading U+FEFF gave ${failures.join("; ")}`);
+}
+
 export async function verifyLanguageService(create) {
     const service = await create(project());
     const isolated = await create(project('export const person = { name: 42, age: 36 };\n'));
@@ -118,10 +144,7 @@ export async function verifyLanguageService(create) {
         const report = await service.request("textDocument/diagnostic", document);
         check(report.items.length === 0, "a byte order mark must not hide a shebang");
 
-        const clean = "\uFEFFexport const count = 1;\n";
-        await service.updateFiles({ "/p/b.ts": clean });
-        const markEdits = await service.request("textDocument/formatting", { ...document, options: { tabSize: 2, insertSpaces: true } });
-        check(applyEdits(clean, markEdits) === clean, "formatting must preserve the leading U+FEFF");
+        await verifyMarkedFormatting(service);
 
         await service.updateFiles({ "/p/a.ts": source, "/p/b.ts": main });
         await service.updateFiles({ "/p/a.ts": 'export const person = { name: 42, age: 36 };\n' });

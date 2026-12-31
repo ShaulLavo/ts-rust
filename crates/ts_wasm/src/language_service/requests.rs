@@ -14,6 +14,7 @@ use ts_goport::scanner_util::port_byte_offset;
 
 use super::ServiceError;
 use super::navigation::Navigation;
+use super::unmarked::Unmarked;
 
 #[derive(Clone, Copy, serde::Deserialize)]
 pub(super) enum Method {
@@ -196,13 +197,26 @@ fn format_options(
     Ok(options)
 }
 
+fn format_settings(
+    language: &ls::LanguageService,
+    options: &lsproto::FormattingOptions,
+) -> lsutil::FormatCodeSettings {
+    lsutil::from_ls_format_options(&language.format_options(), options)
+}
+
 fn format_document(
     language: &ls::LanguageService,
     ctx: &Context,
     params: &lsproto::DocumentFormattingParams,
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
-    encode(language.provide_format_document(ctx, &params.text_document.uri, options))
+    let uri = &params.text_document.uri;
+    let Some(unmarked) = Unmarked::new(language, uri) else {
+        return encode(language.provide_format_document(ctx, uri, options));
+    };
+    let settings = format_settings(language, options);
+    let changes = language.get_formatting_edits_for_document(ctx, unmarked.file.root, &settings);
+    encode(Ok(unmarked.edits(changes)))
 }
 
 fn format_range(
@@ -211,12 +225,15 @@ fn format_range(
     params: &lsproto::DocumentRangeFormattingParams,
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
-    encode(language.provide_format_document_range(
-        ctx,
-        &params.text_document.uri,
-        options,
-        params.range,
-    ))
+    let uri = &params.text_document.uri;
+    let Some(unmarked) = Unmarked::new(language, uri) else {
+        return encode(language.provide_format_document_range(ctx, uri, options, params.range));
+    };
+    let settings = format_settings(language, options);
+    let range = unmarked.range(params.range);
+    let changes =
+        language.get_formatting_edits_for_range(ctx, unmarked.file.root, &settings, range);
+    encode(Ok(unmarked.edits(changes)))
 }
 
 fn format_on_type(
@@ -225,13 +242,26 @@ fn format_on_type(
     params: &lsproto::DocumentOnTypeFormattingParams,
 ) -> Result<String, ServiceError> {
     let options = format_options(params.options.as_ref())?;
-    encode(language.provide_format_document_on_type(
+    let uri = &params.text_document.uri;
+    let Some(unmarked) = Unmarked::new(language, uri) else {
+        return encode(language.provide_format_document_on_type(
+            ctx,
+            uri,
+            options,
+            params.position,
+            &params.ch,
+        ));
+    };
+    let settings = format_settings(language, options);
+    let position = unmarked.position(params.position);
+    let changes = language.get_formatting_edits_after_keystroke(
         ctx,
-        &params.text_document.uri,
-        options,
-        params.position,
+        unmarked.file.root,
+        &settings,
+        position,
         &params.ch,
-    ))
+    );
+    encode(Ok(unmarked.edits(changes)))
 }
 
 pub(super) fn dispatch<'a>(

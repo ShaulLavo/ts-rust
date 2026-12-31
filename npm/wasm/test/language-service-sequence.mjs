@@ -66,6 +66,60 @@ async function rejects(operation, description) {
     throw new Error(`${description} must reject`);
 }
 
+// The formatter must not count a leading U+FEFF as indentation, and its edits must keep it.
+async function verifyMarkedFormatting(service) {
+    const header = "/*\n * License\n */\nexport const count = 1;\n";
+    const doc = "/**\n * Doc\n */\nexport function f() {\n  return 1;\n}\n";
+    const body = "export function f() {\n  return 1;\n}\n";
+    const lines = (first, last) => ({ range: { start: { line: first, character: 0 }, end: { line: last, character: body.split("\n")[last].length } } });
+    const cases = [
+        ["header", "formatting", header, header],
+        ["JSDoc", "formatting", doc, doc],
+        ["body line", "rangeFormatting", body, body, lines(1, 1)],
+        ["body and brace", "rangeFormatting", body, body, lines(1, 2)],
+        ["semicolon", "onTypeFormatting", body, body, { position: position(body, ";", 1), ch: ";" }],
+        ["first line", "formatting", "  export const count=1;\n", "export const count = 1;\n"],
+        ["first line semicolon", "onTypeFormatting", "const a=1;\n", "const a = 1;\n", { position: { line: 0, character: 11 }, ch: ";" }],
+    ];
+    const failures = [];
+    for (const [name, method, input, expected, extra] of cases) {
+        const text = `\uFEFF${input}`;
+        await service.updateFiles({ "/p/b.ts": text });
+        const edits = await service.request(`textDocument/${method}`, { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true }, ...extra });
+        const result = applyEdits(text, edits);
+        if (result !== `\uFEFF${expected}`) failures.push(`${name}: ${JSON.stringify(result)}`);
+    }
+    check(failures.length === 0, `formatting after a leading U+FEFF gave ${failures.join("; ")}`);
+}
+
+// Rename and References must count a leading U+FEFF in a caller, open or closed.
+async function verifyMarkedNavigation(create) {
+    const declaration = "export function old() { return 1 }\n";
+    const caller = '\uFEFFimport { old } from "./main"\nold()\n';
+    const main = "/p/main.ts", calls = "/p/calls.ts";
+    const service = await create({ cwd: "/p", files: { "/p/tsconfig.json": '{"files":["main.ts","calls.ts"]}', [main]: declaration, [calls]: caller } });
+    const target = params(declaration, "old", 1, `file://${main}`);
+    const failures = [];
+    const verify = async (state, expected) => {
+        const rename = await service.request("textDocument/rename", { ...target, newName: "fresh" });
+        const references = await service.request("textDocument/references", { ...target, context: { includeDeclaration: true } });
+        const found = { rename: rename.changes[`file://${calls}`], references: references.filter(item => item.uri === `file://${calls}`) };
+        for (const [method, items] of Object.entries(found)) {
+            const ranges = items.map(({ range: { start, end } }) => `${start.line}:${start.character}-${end.line}:${end.character}`).sort().join(" ");
+            if (ranges !== expected) failures.push(`${method}, ${state}: ${ranges}`);
+        }
+    };
+    try {
+        for (const [state, openFiles] of [["caller closed", [main]], ["caller open", [main, calls]]]) {
+            await service.updateFiles({ [calls]: caller }, { openFiles });
+            await verify(state, "0:10-0:13 1:0-1:3");
+            await service.updateFiles({ [calls]: `${caller}old()\n` });
+            await verify(`${state} and updated`, "0:10-0:13 1:0-1:3 2:0-2:3");
+        }
+    } finally { await service.dispose(); }
+    check(failures.length === 0, `ranges after a leading U+FEFF gave ${failures.join("; ")}`);
+}
+
 export async function verifyLanguageService(create) {
     const service = await create(project());
     const isolated = await create(project('export const person = { name: 42, age: 36 };\n'));
@@ -105,6 +159,21 @@ export async function verifyLanguageService(create) {
         await service.updateFiles(renamed);
         const renamedDiagnostics = await service.request("textDocument/diagnostic", document);
         check(renamedDiagnostics.items.length === 1 && renamedDiagnostics.items[0].code === 2322, "applied rename must preserve the existing type error without adding errors");
+
+        const marked = "\uFEFFexport const beta = 12; beta;";
+        const caller = 'import * as api from "./a"; export const copy = api.beta;';
+        await service.updateFiles({ "/p/a.ts": marked, "/p/b.ts": caller });
+        const { changes } = await service.request("textDocument/rename", { ...params(caller, "beta", 1), newName: "gamma" });
+        check(applyEdits(marked, changes["file:///p/a.ts"]) === marked.replaceAll("beta", "gamma"), "rename must count the leading U+FEFF in the other file");
+        check(applyEdits(caller, changes[uri]) === caller.replace("beta", "gamma"), "rename must also update the caller");
+
+        const executable = "\uFEFF#!/usr/bin/env node\nexport const count = 1;\n";
+        await service.updateFiles({ "/p/b.ts": executable });
+        const report = await service.request("textDocument/diagnostic", document);
+        check(report.items.length === 0, "a byte order mark must not hide a shebang");
+
+        await verifyMarkedFormatting(service);
+
         await service.updateFiles({ "/p/a.ts": source, "/p/b.ts": main });
         await service.updateFiles({ "/p/a.ts": 'export const person = { name: 42, age: 36 };\n' });
         await answers(service, "number", 0, true);
@@ -152,6 +221,7 @@ export async function verifyLanguageService(create) {
         await answers(isolated, "number", 0, true);
         await rejects(() => create({ args: ["a.ts"], files: { "a.ts": "const n = 1;" } }), "relative creation path");
         await rejects(() => create({ args: ["/a.ts"], files: { "/a.ts": 123 } }), "non-text creation file");
+        await verifyMarkedNavigation(create);
         await verifyResultShapes(create);
         return { updates: true, navigation: true, isolation: true, unicode: true, boundaries: true, disposal: true };
     } finally {

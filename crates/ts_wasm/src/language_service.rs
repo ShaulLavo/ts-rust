@@ -105,6 +105,7 @@ fn check_config(diagnostics: &[Diagnostic]) -> Result<(), ServiceError> {
 mod navigation;
 mod projects;
 mod requests;
+mod unmarked;
 use projects::{Project, Projects};
 use requests::{Method, decode, dispatch};
 

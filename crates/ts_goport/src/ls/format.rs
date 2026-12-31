@@ -277,7 +277,9 @@ impl LanguageService {
     }
 
     // Go: ls/format.go:207 getFormattingEditsForRange
-    fn get_formatting_edits_for_range(
+    // PORT: this and the next two methods are `pub`. The Wasm service formats a
+    // parse of its own for a text with a leading U+FEFF.
+    pub fn get_formatting_edits_for_range(
         &self,
         ctx: &Context,
         file: Node,
@@ -293,7 +295,7 @@ impl LanguageService {
     }
 
     // Go: ls/format.go:217 getFormattingEditsForDocument
-    fn get_formatting_edits_for_document(
+    pub fn get_formatting_edits_for_document(
         &self,
         ctx: &Context,
         file: Node,
@@ -308,7 +310,7 @@ impl LanguageService {
     }
 
     // Go: ls/format.go:226 getFormattingEditsAfterKeystroke
-    fn get_formatting_edits_after_keystroke(
+    pub fn get_formatting_edits_after_keystroke(
         &self,
         ctx: &Context,
         file: Node,

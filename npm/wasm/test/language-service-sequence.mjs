@@ -92,6 +92,34 @@ async function verifyMarkedFormatting(service) {
     check(failures.length === 0, `formatting after a leading U+FEFF gave ${failures.join("; ")}`);
 }
 
+// Rename and References must count a leading U+FEFF in a caller, open or closed.
+async function verifyMarkedNavigation(create) {
+    const declaration = "export function old() { return 1 }\n";
+    const caller = '\uFEFFimport { old } from "./main"\nold()\n';
+    const main = "/p/main.ts", calls = "/p/calls.ts";
+    const service = await create({ cwd: "/p", files: { "/p/tsconfig.json": '{"files":["main.ts","calls.ts"]}', [main]: declaration, [calls]: caller } });
+    const target = params(declaration, "old", 1, `file://${main}`);
+    const failures = [];
+    const verify = async (state, expected) => {
+        const rename = await service.request("textDocument/rename", { ...target, newName: "fresh" });
+        const references = await service.request("textDocument/references", { ...target, context: { includeDeclaration: true } });
+        const found = { rename: rename.changes[`file://${calls}`], references: references.filter(item => item.uri === `file://${calls}`) };
+        for (const [method, items] of Object.entries(found)) {
+            const ranges = items.map(({ range: { start, end } }) => `${start.line}:${start.character}-${end.line}:${end.character}`).sort().join(" ");
+            if (ranges !== expected) failures.push(`${method}, ${state}: ${ranges}`);
+        }
+    };
+    try {
+        for (const [state, openFiles] of [["caller closed", [main]], ["caller open", [main, calls]]]) {
+            await service.updateFiles({ [calls]: caller }, { openFiles });
+            await verify(state, "0:10-0:13 1:0-1:3");
+            await service.updateFiles({ [calls]: `${caller}old()\n` });
+            await verify(`${state} and updated`, "0:10-0:13 1:0-1:3 2:0-2:3");
+        }
+    } finally { await service.dispose(); }
+    check(failures.length === 0, `ranges after a leading U+FEFF gave ${failures.join("; ")}`);
+}
+
 export async function verifyLanguageService(create) {
     const service = await create(project());
     const isolated = await create(project('export const person = { name: 42, age: 36 };\n'));
@@ -193,6 +221,7 @@ export async function verifyLanguageService(create) {
         await answers(isolated, "number", 0, true);
         await rejects(() => create({ args: ["a.ts"], files: { "a.ts": "const n = 1;" } }), "relative creation path");
         await rejects(() => create({ args: ["/a.ts"], files: { "/a.ts": 123 } }), "non-text creation file");
+        await verifyMarkedNavigation(create);
         await verifyResultShapes(create);
         return { updates: true, navigation: true, isolation: true, unicode: true, boundaries: true, disposal: true };
     } finally {

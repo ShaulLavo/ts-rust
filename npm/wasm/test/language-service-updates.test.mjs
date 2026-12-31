@@ -94,7 +94,7 @@ test("a configuration warning does not stop the setup", async () => {
     }
 });
 
-test("unchanged large root, extended and reference configurations retain bounded memory", async () => {
+async function createWithMemory(files) {
     const original = WebAssembly.instantiate;
     let memory;
     WebAssembly.instantiate = async (module, imports) => {
@@ -102,16 +102,19 @@ test("unchanged large root, extended and reference configurations retain bounded
         memory = instance.exports.memory;
         return instance;
     };
-    let service;
     try {
-        service = await create({
-            "/p/a.ts": "export const value = 1;",
-            "/p/tsconfig.json": JSON.stringify({ extends: "./base.json", include: ["*.ts"], references: [{ path: "./ref" }] }) + `\n/*${"x".repeat(100_000)}*/`,
-            "/p/base.json": JSON.stringify({ compilerOptions: { strict: true, lib: ["es2022", "dom"], types: [] } }) + `\n/*${"y".repeat(100_000)}*/`,
-            "/p/ref/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true, types: [] }, files: ["ref.ts"] }) + `\n/*${"z".repeat(100_000)}*/`,
-            "/p/ref/ref.ts": "export const referenced = 1;",
-        });
+        return { service: await create(files), memory };
     } finally { WebAssembly.instantiate = original; }
+}
+
+test("unchanged large root, extended and reference configurations retain bounded memory", async () => {
+    const { service, memory } = await createWithMemory({
+        "/p/a.ts": "export const value = 1;",
+        "/p/tsconfig.json": JSON.stringify({ extends: "./base.json", include: ["*.ts"], references: [{ path: "./ref" }] }) + `\n/*${"x".repeat(100_000)}*/`,
+        "/p/base.json": JSON.stringify({ compilerOptions: { strict: true, lib: ["es2022", "dom"], types: [] } }) + `\n/*${"y".repeat(100_000)}*/`,
+        "/p/ref/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true, types: [] }, files: ["ref.ts"] }) + `\n/*${"z".repeat(100_000)}*/`,
+        "/p/ref/ref.ts": "export const referenced = 1;",
+    });
     try {
         let warm;
         for (let i = 0; i < 300; i++) {
@@ -279,6 +282,34 @@ test("case-insensitive roots preserve file spelling and keep dotted I distinct",
             position: { line: 0, character: 59 },
         });
         assert.match(JSON.stringify(target), /\/i\.ts"/);
+    } finally {
+        await service.dispose();
+    }
+});
+
+test("repeated formatting after a leading U+FEFF retains bounded memory", async () => {
+    const source = value => `\uFEFF${Array.from({ length: 500 }, (_, i) => `export const x${i} = ${value};\n`).join("")}`;
+    const { service, memory } = await createWithMemory({ "/p/a.ts": source(0) });
+    const params = { textDocument: { uri: uri("/p/a.ts") }, options: { tabSize: 2, insertSpaces: true } };
+    const requests = [
+        ["textDocument/formatting", params],
+        ["textDocument/rangeFormatting", { ...params, range: { start: { line: 1, character: 0 }, end: { line: 1, character: 20 } } }],
+        ["textDocument/onTypeFormatting", { ...params, position: { line: 1, character: 20 }, ch: ";" }],
+    ];
+    const format = async count => {
+        for (let i = 0; i < count; i++) {
+            for (const [method, value] of requests) assert.deepEqual(await service.request(method, value), []);
+        }
+        return memory.buffer.byteLength;
+    };
+    try {
+        const growth = [];
+        for (const value of [0, 1]) {
+            await service.updateFiles({ "/p/a.ts": source(value) });
+            const warm = await format(5);
+            growth.push(await format(30) - warm);
+        }
+        assert.ok(growth.every(bytes => bytes < 4 * 1024 * 1024), `memory grew by ${growth.join(" and ")} bytes`);
     } finally {
         await service.dispose();
     }

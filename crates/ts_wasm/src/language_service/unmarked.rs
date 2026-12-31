@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use ts_goport::ast::{FileText, SourceFile, TextRange, enter_freeable_parse};
+use ts_goport::ast::{
+    FileText, SourceFile, TextRange, enter_freeable_parse, release_file_version_pins,
+};
 use ts_goport::frontend::core_textchange::TextChange;
 use ts_goport::frontend::parser::parse_source_file;
 use ts_goport::ls::{self, lsconv};
@@ -18,6 +20,14 @@ pub(super) struct Unmarked<'a> {
     language: &'a ls::LanguageService,
     marked: Arc<SourceFile>,
     pub(super) file: Arc<SourceFile>,
+}
+
+/// The thread pins each parse that it reads until the next pin release. No
+/// program release follows a formatting request, so the copy releases its own.
+impl Drop for Unmarked<'_> {
+    fn drop(&mut self) {
+        release_file_version_pins();
+    }
 }
 
 impl<'a> Unmarked<'a> {
